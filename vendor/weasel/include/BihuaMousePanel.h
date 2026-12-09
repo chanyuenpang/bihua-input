@@ -1141,6 +1141,16 @@ class BihuaMousePanel {
   }
 };
 
+// Win (with Space), Ctrl+Shift and Alt+Shift are the keys that switch between
+// input methods.
+inline bool BihuaMouseSwitchKeysDown() {
+  auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+  bool win = down(VK_LWIN) || down(VK_RWIN);
+  bool ctrl = down(VK_CONTROL), shift = down(VK_SHIFT), alt = down(VK_MENU);
+  // A failed query reports every key as down.
+  return !(win && ctrl && shift && alt) && (win || ((ctrl || alt) && shift));
+}
+
 // Startup visibility of the mouse panel. bihua_mouse/start_hidden keeps the
 // panel off screen at every startup until the user switches back to this
 // input method. The owner serializes all calls.
@@ -1165,8 +1175,29 @@ class BihuaMouseVisibility {
   void Activated(BihuaMousePanel& panel) {
     if (start_hidden_) panel.SetSuppressed(false);
   }
+  // The panel timer reports the switch keys that are down and the thread of
+  // the foreground window.
+  void Observe(bool keys, DWORD thread, ULONGLONG now = GetTickCount64()) {
+    // The program in the foreground before the keys went down.
+    if (!keys) program_ = thread;
+    keys_ = keys;
+    seen_ = now;
+  }
+  // A client that registers for the first time starts as active, so the
+  // switch that loaded this input method into its program is followed by no
+  // activation. The switch keys held down in a program that was in the
+  // foreground before the keys went down are that switch. Keys that only the
+  // query finds went down after the latest sample.
+  bool SwitchedTo(DWORD thread, bool held, ULONGLONG now = GetTickCount64()) const {
+    return (keys_ || held) && seen_ <= now && now - seen_ <= kWindow && program_ == thread;
+  }
 
  private:
+  // A held key is read again while the program takes a moment to load.
+  static constexpr ULONGLONG kWindow = 1000;
+  DWORD program_ = 0;
+  bool keys_ = false;
+  ULONGLONG seen_ = 0;
   bool start_hidden_ = false;
   bool boot_pending_ = true;
 };

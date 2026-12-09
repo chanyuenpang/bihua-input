@@ -1,17 +1,28 @@
 // Included after RimeWithWeasel.cpp's implementation. All Rime calls use the
 // existing API serial region; UI callbacks only queue intent/exposure metadata.
-DWORD RimeWithWeaselHandler::_MouseProfileSession() {
+// The desktop the user types in. The lock screen and the consent prompt have
+// their own foreground windows and key state.
+static bool BihuaUserDesktop() {
   HDESK desktop=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);
-  if(!desktop)return 0;
+  if(!desktop)return false;
   wchar_t name[80]{};DWORD bytes=0;
   bool normal=GetUserObjectInformationW(desktop,UOI_NAME,name,sizeof(name),&bytes)&&!wcscmp(name,L"Default");
-  CloseDesktop(desktop);if(!normal)return 0;
+  CloseDesktop(desktop);return normal;
+}
+// The thread that receives keyboard input: the focus window of the foreground
+// program, or else the owner of the foreground window.
+static DWORD BihuaInputThread(DWORD* process) {
   DWORD pid=0;DWORD thread=GetWindowThreadProcessId(GetForegroundWindow(),&pid);
   GUITHREADINFO info{sizeof(info)};
   if(thread&&GetGUIThreadInfo(thread,&info)&&info.hwndFocus){
     DWORD focus_pid=0;auto focus_thread=GetWindowThreadProcessId(info.hwndFocus,&focus_pid);
     if(focus_pid==pid)thread=focus_thread;
   }
+  *process=pid;return thread;
+}
+DWORD RimeWithWeaselHandler::_MouseProfileSession() {
+  if(!BihuaUserDesktop())return 0;
+  DWORD pid=0;DWORD thread=BihuaInputThread(&pid);
   for(auto it=m_mouse_profiles.rbegin();it!=m_mouse_profiles.rend();++it)
     if(it->second.pid==pid&&it->second.thread==thread){
       if(!it->second.active)return 0;
@@ -45,6 +56,7 @@ bool RimeWithWeaselHandler::_MouseHeartbeat() {
   std::lock_guard<std::recursive_mutex> lock(m_mouse_mutex);
   if(!m_mouse_panel)return false;
   _UpdateNumLock();
+  if(BihuaUserDesktop()){DWORD pid=0;m_mouse_visibility.Observe(BihuaMouseSwitchKeysDown(),BihuaInputThread(&pid));}
   m_mouse_panel->SetProfileActive(_MouseProfileVisible());
   auto mode_session=_MouseProfileSession();auto mode=m_mouse_profiles.find(mode_session);
   m_mouse_panel->SetModeAvailable(mode_session!=0);
@@ -275,7 +287,12 @@ DWORD RimeWithWeaselHandler::MouseCommand(WEASEL_IPC_COMMAND command,DWORD value
     m_mouse_state.Blur(session);m_mouse_exposure={};
     if(value){
       auto target=reinterpret_cast<HWND>(static_cast<UINT_PTR>(value));m_mouse_targets[session]=target;
-      DWORD pid=0;DWORD thread=GetWindowThreadProcessId(target,&pid);m_mouse_profiles[session]={pid,thread,true};
+      DWORD pid=0;DWORD thread=GetWindowThreadProcessId(target,&pid);
+      // A new client registers as active, so the switch that loads this input
+      // method into its program needs its own recognition.
+      if(m_mouse_profiles.find(session)==m_mouse_profiles.end()&&
+         m_mouse_visibility.SwitchedTo(thread,BihuaMouseSwitchKeysDown()))m_mouse_visibility.Activated(*m_mouse_panel);
+      m_mouse_profiles[session]={pid,thread,true};
     }else{m_mouse_targets.erase(session);m_mouse_profiles.erase(session);}
     _UpdateMouse(0);return 1;
   }
