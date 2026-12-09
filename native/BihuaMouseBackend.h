@@ -56,7 +56,6 @@ bool RimeWithWeaselHandler::_MouseHeartbeat() {
   std::lock_guard<std::recursive_mutex> lock(m_mouse_mutex);
   if(!m_mouse_panel)return false;
   _UpdateNumLock();
-  if(BihuaUserDesktop()){DWORD pid=0;m_mouse_visibility.Observe(BihuaMouseSwitchKeysDown(),BihuaInputThread(&pid));}
   m_mouse_panel->SetProfileActive(_MouseProfileVisible());
   auto mode_session=_MouseProfileSession();auto mode=m_mouse_profiles.find(mode_session);
   m_mouse_panel->SetModeAvailable(mode_session!=0);
@@ -325,8 +324,9 @@ DWORD RimeWithWeaselHandler::MouseCommand(WEASEL_IPC_COMMAND command,DWORD value
   if(command==WEASEL_IPC_MOUSE_PROFILE){
     auto item=m_mouse_profiles.find(session);
     if(item==m_mouse_profiles.end())return 0;
-    // Sessions register as active when their client connects. A profile that
-    // is activated again is the user switching back to this input method.
+    // Sessions register as active when their client connects, also where the
+    // system itself loads this input method at logon. A profile that is
+    // activated again is the user switching back to this input method.
     if(value&&!item->second.active&&m_mouse_panel)m_mouse_visibility.Activated(*m_mouse_panel);
     item->second.active=!!value;
     if(!value){m_mouse_state.Blur(session);m_mouse_exposure={};}
@@ -337,10 +337,10 @@ DWORD RimeWithWeaselHandler::MouseCommand(WEASEL_IPC_COMMAND command,DWORD value
     if(value){
       auto target=reinterpret_cast<HWND>(static_cast<UINT_PTR>(value));m_mouse_targets[session]=target;
       DWORD pid=0;DWORD thread=GetWindowThreadProcessId(target,&pid);
-      // A new client registers as active, so the switch that loads this input
-      // method into its program needs its own recognition.
-      if(m_mouse_panel&&m_mouse_profiles.find(session)==m_mouse_profiles.end()&&
-         m_mouse_visibility.SwitchedTo(thread,BihuaMouseSwitchKeysDown()))m_mouse_visibility.Activated(*m_mouse_panel);
+      // A new client registers as active. At logon the system loads this input
+      // method into the foreground program the same way as a switch does, so a
+      // registration alone is no activation: the panel waits for a focused text
+      // field in that window (FocusIn) or for a profile activated again.
       m_mouse_profiles[session]={pid,thread,true};
     }else{m_mouse_targets.erase(session);m_mouse_profiles.erase(session);}
     _UpdateMouse(0);return 1;

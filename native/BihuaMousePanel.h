@@ -167,9 +167,9 @@ class BihuaMousePanel {
     }
     if (window) PostMessageW(window, WM_APP + 42, 0, 0);
   }
-  // A panel hidden at startup stays off screen while this input method is
-  // active, until the user switches back to it. Target and profile states
-  // keep updating so the reveal shows the current projection.
+  // A panel hidden at startup stays off screen until this input method is
+  // activated in the foreground. Target and profile states keep updating so
+  // the reveal shows the current projection.
   void SetSuppressed(bool value) {
     {
       std::lock_guard<std::mutex> lock(mutex);
@@ -1165,19 +1165,11 @@ class BihuaMousePanel {
   }
 };
 
-// Win (with Space), Ctrl+Shift and Alt+Shift are the keys that switch between
-// input methods.
-inline bool BihuaMouseSwitchKeysDown() {
-  auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
-  bool win = down(VK_LWIN) || down(VK_RWIN);
-  bool ctrl = down(VK_CONTROL), shift = down(VK_SHIFT), alt = down(VK_MENU);
-  // A failed query reports every key as down.
-  return !(win && ctrl && shift && alt) && (win || ((ctrl || alt) && shift));
-}
-
-// Startup visibility of the mouse panel. bihua_mouse/start_hidden keeps the
-// panel off screen at every startup until the user switches back to this
-// input method. The owner serializes all calls.
+// Visibility of the mouse panel after a startup. bihua_mouse/start_hidden
+// keeps the panel off screen at every startup of the backend until this input
+// method is activated: the user switches to it, or a window that remembers it
+// gets a focused text field. From then on the panel follows the input method as
+// before. The owner serializes all calls.
 class BihuaMouseVisibility {
  public:
   // Applies the option each time it is read. Only the first reading in a
@@ -1194,34 +1186,15 @@ class BihuaMouseVisibility {
       panel.SetSuppressed(true);
     }
   }
-  // A profile that is activated again is the user switching back to this
-  // input method; it reveals a panel that started hidden.
+  // This input method is activated in the foreground: a loaded profile is
+  // activated again, or a window that remembers it gets a focused text field.
+  // It reveals a panel that started hidden. The frontend reports both while
+  // its window is in the foreground, so no key or window is watched here.
   void Activated(BihuaMousePanel& panel) {
     if (start_hidden_) panel.SetSuppressed(false);
   }
-  // The panel timer reports the switch keys that are down and the thread of
-  // the foreground window.
-  void Observe(bool keys, DWORD thread, ULONGLONG now = GetTickCount64()) {
-    // The program in the foreground before the keys went down.
-    if (!keys) program_ = thread;
-    keys_ = keys;
-    seen_ = now;
-  }
-  // A client that registers for the first time starts as active, so the
-  // switch that loaded this input method into its program is followed by no
-  // activation. The switch keys held down in a program that was in the
-  // foreground before the keys went down are that switch. Keys that only the
-  // query finds went down after the latest sample.
-  bool SwitchedTo(DWORD thread, bool held, ULONGLONG now = GetTickCount64()) const {
-    return (keys_ || held) && seen_ <= now && now - seen_ <= kWindow && program_ == thread;
-  }
 
  private:
-  // A held key is read again while the program takes a moment to load.
-  static constexpr ULONGLONG kWindow = 1000;
-  DWORD program_ = 0;
-  bool keys_ = false;
-  ULONGLONG seen_ = 0;
   bool start_hidden_ = false;
   bool boot_pending_ = true;
 };

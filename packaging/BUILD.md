@@ -15,6 +15,8 @@ Install-Release.py 负责用户级安装事务，BihuaProfileSetup.cpp 负责需
 
 采用新引导器的安装与卸载共用当前 Windows 会话的产品锁。超过诊断等待阈值时继续等待子进程退出，保持产品锁。旧引导器仍使用各自既有的互斥规则。
 
+0.6.47：开机默认隐藏的常驻面板改为跟随输入法激活。后台每次启动先隐藏面板，直到前端经现有管道报告激活：已加载的本输入法配置被重新激活（用户切回本输入法），或前台窗口里本输入法的可输入位置获得焦点（FocusIn，前端只在本程序处于前台且本输入法激活时发送）。新客户端的登记不算激活：登录时系统会在前台窗口自动登记本输入法，与切换时新装入的程序无法区分。此后面板按原有规则跟随输入法，失活和锁屏时隐藏。后台不再读取切换键，也不记录前台线程。native/MouseStartupProbe.cpp 用真实面板窗口核对该策略，会显示窗口，只在独立桌面或隔离会话运行。
+
 0.6.46 合并公网 0.6.44 的安装器改动与本地开发线 0.6.43 的全部功能。前端身份为 0.5.16，后台从本仓库源码构建。前端 DLL、BihuaProfileSetup.exe 和 BihuaFrontendProbe 用本代前端首次构建的固定文件（构建区的 package 目录），不用重新编译的产物：同一代前端的文件必须逐字节相同，已登记的文件与安装包内的不同时，安装器报 existing_binary_conflict 并停止。用本仓库源码和同一工具链重新构建 WeaselTSF，代码段、数据段和资源段与固定文件逐字节相同，只有时间戳和调试标识不同，可据此核对源码与固定文件一致。构建树由 vendor/weasel 加 native 下的扩展头文件组成：native/*.h 须全部放进构建树的 include 目录（BihuaRuntimeSettings.h、BihuaMouseTSF.h 只在 native 下）。编译器会把源文件路径写进程序，构建树与 Boost 须放在不含个人目录名的路径下，例如用 subst 映射的盘符。鼠标面板新增“开机启动时默认隐藏”（bihua_mouse/start_hidden），只作用于常驻面板，关闭鼠标输入时的圆角候选栏照常显示。Test-Hot-Settings-Backend.py 的后台隔离探针没有面板，启动可见性相关代码须判空。
 
 0.6.43：设置启动器直接调用随包 pythonw.exe 与 Native-Settings.py，发行载荷不再包含 Open-Settings.ps1。构建时还须用同一工具链从 native 目录按相对文件名编译 native/BihuaSettingsLauncher.cpp（/MT、/O2、/SUBSYSTEM:WINDOWS、user32.lib），将 BihuaSettingsLauncher.exe 放入 release/0.6.47。验证模式通过真实启动器运行设置冒烟测试。个人联想 JSON 解析改为分块拼接；运行 python -B scripts/Test-Json-Decode.py --runtime <候选解包目录> --packaged 验证实际发行解析器。

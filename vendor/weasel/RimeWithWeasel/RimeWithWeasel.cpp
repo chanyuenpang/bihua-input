@@ -481,6 +481,9 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
     if(target!=m_mouse_targets.end()){
       DWORD pid=0,front=0;GetWindowThreadProcessId(target->second,&pid);GetWindowThreadProcessId(GetForegroundWindow(),&front);
       if(pid&&pid==front&&m_mouse_state.session!=ipc_id)m_mouse_state.Focus(ipc_id);
+      // The frontend reports a focused text field only from the foreground and while its profile is active: a window that remembers this input method is in use, which reveals a panel hidden at startup.
+      auto profile=m_mouse_profiles.find(ipc_id);
+      if(pid&&pid==front&&m_mouse_panel&&profile!=m_mouse_profiles.end()&&profile->second.active)m_mouse_visibility.Activated(*m_mouse_panel);
     }
   }
   _UpdateUI(ipc_id);

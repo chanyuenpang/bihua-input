@@ -1,19 +1,12 @@
-// Verifies the startup visibility of the real panel window with the option
-// off, a hidden startup, and the switch back to this input method.
+// Verifies the visibility of the real panel window after a startup: with the
+// option off, with a hidden startup, and with the frontend events that reveal
+// a hidden panel. Shows panel windows, so it belongs on a desktop of its own.
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
 #include <cassert>
 #include <iostream>
-static bool win=false,ctrl=false,shift=false,alt=false,failed=false;
-static SHORT WINAPI ProbeAsync(int key){
-  if(failed)return -1;
-  bool down=key==VK_LWIN||key==VK_RWIN?win:key==VK_CONTROL?ctrl:key==VK_SHIFT?shift:key==VK_MENU?alt:false;
-  return down?static_cast<SHORT>(0x8000):0;
-}
-#define GetAsyncKeyState ProbeAsync
 #include "BihuaMousePanel.h"
-#undef GetAsyncKeyState
 static void pump(){MSG m;while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}}
 int main(){
   BihuaMousePanel panel;panel.Create();
@@ -45,7 +38,8 @@ int main(){
     visibility.Load(panel,true);assert(!visible());
     // Another input method keeps it hidden.
     active(false);assert(!visible());
-    // Switching back reveals the current projection without another update.
+    // Activating this input method reveals the current projection without
+    // another update.
     visibility.Activated(panel);active(true);
     assert(visible()&&backspace());
   }
@@ -71,71 +65,48 @@ int main(){
   SendMessageW(panel.window,WM_LBUTTONUP,0,point);
   assert(!visible()&&clicks==0);
 
-  // The keys that switch input methods, and nothing else.
-  auto keys=[&](bool w,bool c,bool s,bool a){win=w;ctrl=c;shift=s;alt=a;};
-  keys(false,false,false,false);assert(!BihuaMouseSwitchKeysDown());
-  keys(true,false,false,false);assert(BihuaMouseSwitchKeysDown());
-  keys(false,true,true,false);assert(BihuaMouseSwitchKeysDown());
-  keys(false,false,true,true);assert(BihuaMouseSwitchKeysDown());
-  keys(false,false,true,false);assert(!BihuaMouseSwitchKeysDown());
-  keys(false,true,false,true);assert(!BihuaMouseSwitchKeysDown());
-  failed=true;assert(!BihuaMouseSwitchKeysDown());failed=false;
-  keys(false,false,false,false);
-
-  // The first switch after a startup loads this input method into a program
-  // that did not have it. The new client registers as active and no
-  // activation follows, so the switch keys recognize the switch.
-  const DWORD program=GetCurrentThreadId(),other=program+1;
-  // What the backend does while a new client registers.
-  auto register_client=[&](DWORD thread){
-    if(visibility.SwitchedTo(thread,BihuaMouseSwitchKeysDown()))visibility.Activated(panel);
-    active(true);
-  };
-  auto timer=[&](bool down,DWORD thread,ULONGLONG now=GetTickCount64()){visibility.Observe(down,thread,now);};
+  // What the backend does with the events of a frontend. A new client
+  // registers as active. At logon the system loads this input method into
+  // whatever program is in the foreground exactly as a switch does, so that
+  // is no activation: no key and no window is watched.
+  auto register_client=[&]{active(true);};
+  // A profile that is activated again is the user switching back.
+  auto profile=[&](bool was_active){if(!was_active)visibility.Activated(panel);active(true);};
+  // A focused text field, reported by the frontend only from the foreground
+  // and while its profile is active: a window that remembers this input
+  // method is in use.
+  auto focus_in=[&](bool foreground,bool profile_active){if(foreground&&profile_active)visibility.Activated(panel);};
   context.preedit.str=L"一";panel.Update(enabled,true,style,context,4);
-  // A program that starts with this input method active stays hidden.
+  // Logon: one client after another registers in the foreground and the user
+  // has not used this input method. The panel stays hidden, with and without a
+  // focused text field in a program that is not in the foreground.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  timer(false,program);timer(false,program);register_client(program);
+  register_client();register_client();focus_in(false,true);
   assert(!visible()&&backspace());
-  // Each switch key in a program that was in the foreground reveals the panel,
-  // also when the keys are released before the client registers.
-  for(int chord=0;chord<3;++chord){
-    visibility=BihuaMouseVisibility{};visibility.Load(panel,true);assert(!visible());
-    timer(false,program);timer(false,program);
-    keys(chord==0,chord==1,chord>0,chord==2);timer(true,program);timer(true,program);
-    keys(false,false,false,false);
-    register_client(program);assert(visible()&&backspace());
-  }
-  // Keys held while cycling through the input methods, with the switch
-  // overlay in the foreground, are still that switch.
+  // The user switches to this input method in a window that has a focused
+  // text field, which loads it into that program.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  ULONGLONG cycle=GetTickCount64()-2500;timer(false,program,cycle);
-  for(int i=0;i<16;++i)timer(true,other,cycle+150*(i+1));
-  register_client(program);assert(visible());
-  // Keys that the timer has not seen yet are read when the client registers.
+  register_client();assert(!visible());
+  focus_in(true,true);assert(visible()&&backspace());
+  // A window that remembers this input method gets the focused text field.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  timer(false,program);timer(false,program);keys(true,false,false,false);
-  register_client(program);keys(false,false,false,false);assert(visible());
-  // Another program that comes to the foreground while the keys are down, as
-  // a keyboard shortcut that starts it, is not a switch.
+  register_client();register_client();focus_in(true,true);assert(visible());
+  // The text field is not in the foreground, or its profile is not active.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  timer(false,program);timer(false,program);keys(true,false,false,false);timer(true,other);
-  register_client(other);keys(false,false,false,false);assert(!visible());
-  // Keys that went down with no program in the foreground, a long time ago or
-  // before any sample do not reveal the panel.
+  register_client();focus_in(false,true);focus_in(true,false);assert(!visible());
+  // The user switches back in a program that has this input method loaded.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  timer(false,0);timer(true,0);register_client(program);assert(!visible());
+  register_client();active(false);profile(false);assert(visible());
+  // A profile that was already active is not activated again.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  timer(false,program,GetTickCount64()-3000);timer(true,program,GetTickCount64()-2850);
-  register_client(program);assert(!visible());
+  register_client();profile(true);assert(!visible());
+  // Revealed once, the panel follows the input method: it is hidden on another
+  // input method and needs no event to come back.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  keys(true,false,false,false);timer(false,program,GetTickCount64()-3000);
-  register_client(program);keys(false,false,false,false);assert(!visible());
-  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  keys(true,false,false,false);register_client(program);keys(false,false,false,false);
-  assert(!visible());
+  register_client();focus_in(true,true);assert(visible());
+  active(false);assert(!visible());active(true);assert(visible());
   // Without the option a new client shows the panel as before.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,false);
-  timer(false,program);register_client(program);assert(visible());
-  std::cout<<"{\"result\":\"PASS\",\"option_off_unchanged\":true,\"option_enabled_later_keeps_visible\":true,\"every_startup_hidden\":true,\"keyboard_strokes_stay_hidden\":true,\"other_input_method_keeps_hidden\":true,\"switch_back_reveals\":true,\"restart_hides_again\":true,\"option_off_reveals\":true,\"disabled_panel_stays_hidden\":true,\"switch_keys_only\":true,\"first_client_without_keys_stays_hidden\":true,\"first_switch_keys_reveal\":true,\"held_keys_cycle_reveal\":true,\"keys_read_at_first_client\":true,\"other_program_during_keys_stays_hidden\":true,\"stale_keys_stay_hidden\":true}";
+  register_client();assert(visible());
+  std::cout<<"{\"result\":\"PASS\",\"option_off_unchanged\":true,\"option_enabled_later_keeps_visible\":true,\"every_startup_hidden\":true,\"keyboard_strokes_stay_hidden\":true,\"other_input_method_keeps_hidden\":true,\"activation_reveals\":true,\"restart_hides_again\":true,\"option_off_reveals\":true,\"disabled_panel_stays_hidden\":true,\"logon_registrations_stay_hidden\":true,\"switch_with_focused_text_field_reveals\":true,\"remembering_window_with_text_focus_reveals\":true,\"background_or_inactive_focus_does_not_reveal\":true,\"profile_activated_again_reveals\":true,\"already_active_profile_does_not_reveal\":true,\"revealed_panel_follows_input_method\":true}";
 }
