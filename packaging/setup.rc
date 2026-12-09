@@ -2,8 +2,8 @@
 PAYLOAD RCDATA "payload.zip"
 EXTRACTOR RCDATA "Extract-Payload.ps1"
 1 VERSIONINFO
- FILEVERSION 0,6,44,0
- PRODUCTVERSION 0,6,44,0
+ FILEVERSION 0,6,46,0
+ PRODUCTVERSION 0,6,46,0
  FILETYPE VFT_APP
 BEGIN
  BLOCK "StringFileInfo"
@@ -12,7 +12,7 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "Bihua Input Method Setup\0"
    VALUE "ProductName", "Bihua Input Method\0"
-   VALUE "FileVersion", "0.6.44\0"
+   VALUE "FileVersion", "0.6.46\0"
   END
  END
  BLOCK "VarFileInfo"
