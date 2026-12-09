@@ -205,7 +205,8 @@ void RimeWithWeaselHandler::Initialize() {
     m_mouse_copy=!!copy;m_mouse_selection=!!selected;
     Bool start_hidden=false;
     rime_api->config_get_bool(&config,"bihua_mouse/start_hidden",&start_hidden);
-    m_mouse_visibility.Load(*m_mouse_panel,!!start_hidden);
+    // The isolated probe modes run without a panel.
+    if(m_mouse_panel)m_mouse_visibility.Load(*m_mouse_panel,!!start_hidden);
     RimeConfig key_config={NULL};
     BihuaPersonalKeyMap keys;
     if(rime_api->schema_open("bihua_mvp",&key_config)){
