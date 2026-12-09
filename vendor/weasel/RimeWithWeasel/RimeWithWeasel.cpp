@@ -7,6 +7,7 @@
 #include <WeaselUtility.h>
 #include <boost/algorithm/string.hpp>
 #include <vector>
+#include <boost/json/src.hpp>
 
 #include <filesystem>
 #include <map>
@@ -77,7 +78,7 @@ static void CleanOldLogs() {
   }
 }
 
-RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
+RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui,std::filesystem::path probe_user,std::filesystem::path probe_shared)
     : m_ui(ui),
       m_active_session(0),
       m_disabled(true),
@@ -85,6 +86,7 @@ RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
       m_global_ascii_mode(false),
       m_show_notifications_time(1200),
       _UpdateUICallback(NULL) {
+  m_probe_user=std::move(probe_user);m_probe_shared=std::move(probe_shared);
   rime_api = rime_get_api();
   assert(rime_api);
   m_pid = GetCurrentProcessId();
@@ -97,10 +99,12 @@ RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
   }
   m_pid = (m_pid << (31 - msbit));
   _Setup();
-  m_numlock.pressed=[this](const KBDLLHOOKSTRUCT& key,uint64_t generation){_NumLockPressed(key,generation);};
+  if(!m_probe_user.empty())return;
+  m_numlock.pressed=[this](const KBDLLHOOKSTRUCT& key,uint64_t generation){if(m_mouse_panel)m_mouse_panel->PostNumLock(key,generation);};
   wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
   m_mouse_strokes.Load(std::filesystem::path(executable).parent_path()/L"data");
   m_mouse_panel=std::make_unique<BihuaMousePanel>();
+  m_mouse_panel->numlock_pressed=[this](const KBDLLHOOKSTRUCT& key,uint64_t generation){_NumLockPressed(key,generation);};
   m_mouse_panel->personal_started=[this](){_QueueKeyboardAction(BihuaMouseState::SymbolCancel,0);};
   m_mouse_panel->clicked=[this](int action,int index,DWORD generation,uint64_t revision,uint64_t view){_QueueMouseAction(action,index,generation,revision,view);};
   m_mouse_panel->displayed=[this](DWORD generation,uint64_t revision,int first,int count){_MouseDisplayed(generation,revision,first,count);};
@@ -118,6 +122,7 @@ RimeWithWeaselHandler::~RimeWithWeaselHandler() {
 
 bool add_session = false;
 void _UpdateUIStyle(RimeConfig* config, UI* ui, bool initialize);
+void _ReadUIStyle(RimeConfig* config, UIStyle& style, bool initialize);
 bool _UpdateUIStyleColor(RimeConfig* config,
                          UIStyle& style,
                          std::string color = "");
@@ -125,24 +130,14 @@ void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
 
 void _RefreshTrayIcon(const RimeSessionId session_id,
                       const std::function<void()> _UpdateUICallback) {
-  // Dangerous, don't touch
-  static char app_name[256] = {0};
-  auto ret = rime_api->get_property(session_id, "client_app", app_name,
-                                    sizeof(app_name) - 1);
-  if (!ret || u8tow(app_name) == std::wstring(L"explorer.exe"))
-    boost::thread th([=]() {
-      ::Sleep(100);
-      if (_UpdateUICallback)
-        _UpdateUICallback();
-    });
-  else if (_UpdateUICallback)
-    _UpdateUICallback();
+  // Dispatch and tray share the backend window's owner thread.
+  if (_UpdateUICallback)_UpdateUICallback();
 }
 
 void RimeWithWeaselHandler::_Setup() {
   RIME_STRUCT(RimeTraits, weasel_traits);
-  std::string shared_dir = wtou8(WeaselSharedDataPath().wstring());
-  std::string user_dir = wtou8(WeaselUserDataPath().wstring());
+  std::string shared_dir = wtou8(_SharedDataPath().wstring());
+  std::string user_dir = wtou8(_UserDataPath().wstring());
   weasel_traits.shared_data_dir = shared_dir.c_str();
   weasel_traits.user_data_dir = user_dir.c_str();
   weasel_traits.prebuilt_data_dir = weasel_traits.shared_data_dir;
@@ -151,7 +146,7 @@ void RimeWithWeaselHandler::_Setup() {
   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
   weasel_traits.distribution_version = WEASEL_VERSION;
   weasel_traits.app_name = "rime.weasel";
-  std::string log_dir = WeaselLogPath().u8string();
+  std::string log_dir = (m_probe_user.empty()?WeaselLogPath():m_probe_user).u8string();
   weasel_traits.log_dir = log_dir.c_str();
   rime_api->setup(&weasel_traits);
   rime_api->set_notification_handler(&RimeWithWeaselHandler::OnNotify, this);
@@ -163,6 +158,7 @@ void RimeWithWeaselHandler::Initialize() {
   if (m_disabled) {
     return;
   }
+  if(!_RecoverSettingsFiles()){m_disabled=true;return;}
 
   LOG(INFO) << "Initializing la rime.";
   rime_api->initialize(NULL);
@@ -171,7 +167,7 @@ void RimeWithWeaselHandler::Initialize() {
     m_disabled = true;
   }
 #endif
-  CleanOldLogs();
+  if(m_probe_user.empty())CleanOldLogs();
 
   RimeConfig config = {NULL};
   if (rime_api->config_open("weasel", &config)) {
@@ -210,6 +206,9 @@ void RimeWithWeaselHandler::Initialize() {
     RimeConfig key_config={NULL};
     BihuaPersonalKeyMap keys;
     if(rime_api->schema_open("bihua_mvp",&key_config)){
+      Bool center_start=false;
+      rime_api->config_get_bool(&key_config,"bihua_keys/keypad_center_start",&center_start);
+      m_keypad_center_start=!!center_start;
       keys=BihuaPersonalKeyMap::Read([&](const std::string& path){
         char value[64]{};return rime_api->config_get_string(&key_config,path.c_str(),value,sizeof(value))?std::string(value):std::string();
       });
@@ -228,6 +227,16 @@ void RimeWithWeaselHandler::Initialize() {
     rime_api->config_close(&config);
   }
   m_last_schema_id.clear();
+  _LoadRuntimeSettingsCold();
+  // Prewarm the Lua store, including old-format migration, before the backend
+  // enters its IPC message loop. Keep this session alive as the lock anchor.
+  m_association_anchor=rime_api->create_session();
+  if(m_association_anchor&&rime_api->select_schema(m_association_anchor,"bihua_mvp"))
+    _InitializeAssociation(m_association_anchor);
+  else {
+    m_association_error="learning_startup_session_failed";
+    m_association_writer_started=true;
+  }
   _UpdateMouse(0);
 }
 
@@ -238,12 +247,18 @@ void RimeWithWeaselHandler::Finalize() {
   _UpdateMouse(0);
   m_active_session = 0;
   m_disabled = true;
+  for(const auto& item:m_session_status_map)_DrainAssociation(item.second.session_id);
+  m_association_writer.Stop();
+  m_association_writer_started=false;
+  m_association_error.clear();
+  m_association_anchor=0;
   m_session_status_map.clear();
   LOG(INFO) << "Finalizing la rime.";
   rime_api->finalize();
 }
 
 DWORD RimeWithWeaselHandler::FindSession(WeaselSessionId ipc_id) {
+  _ApplyRuntimeSettings(ipc_id);
   if (m_disabled)
     return 0;
   Bool found = rime_api->find_session(to_session_id(ipc_id));
@@ -281,6 +296,7 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
   SessionStatus& session_status = new_session_status(ipc_id);
   session_status.style = m_base_style;
   session_status.session_id = session_id;
+  _InitializeAssociation(session_id);
   _ReadClientInfo(ipc_id, buffer);
 
   RIME_STRUCT(RimeStatus, status);
@@ -316,6 +332,7 @@ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
     return 0;
   DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
   // TODO: force committing? otherwise current composition would be lost
+  _DrainAssociation(to_session_id(ipc_id));
   rime_api->destroy_session(to_session_id(ipc_id));
   m_session_status_map.erase(ipc_id);
   m_active_session = 0;
@@ -365,7 +382,8 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   if (m_disabled)
     return FALSE;
   RimeSessionId session_id = to_session_id(ipc_id);
-  if(_KeypadNavigate(keyEvent,ipc_id,eat))return TRUE;
+  _PublishAssociation(to_session_id(ipc_id));
+  if(_CandidateNavigate(keyEvent,ipc_id,eat))return TRUE;
   _BeforeMouseMutation(ipc_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
@@ -395,6 +413,7 @@ void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
     return;
   _BeforeMouseMutation(ipc_id);
   rime_api->commit_composition(to_session_id(ipc_id));
+  _DrainAssociation(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
 }
@@ -405,6 +424,7 @@ void RimeWithWeaselHandler::ClearComposition(WeaselSessionId ipc_id) {
     return;
   _BeforeMouseMutation(ipc_id);
   rime_api->clear_composition(to_session_id(ipc_id));
+  _DrainAssociation(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
 }
@@ -418,6 +438,7 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
     return;
   _BeforeMouseMutation(ipc_id);
   rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
+  _DrainAssociation(to_session_id(ipc_id));
 }
 
 bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
@@ -465,7 +486,10 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
 void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
   m_physical_keys.erase(ipc_id);
   DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
-  if (!m_disabled) BihuaNeutralFocusOut(rime_api, to_session_id(ipc_id));
+  if (!m_disabled) {
+    BihuaNeutralFocusOut(rime_api, to_session_id(ipc_id));
+    _DrainAssociation(to_session_id(ipc_id));
+  }
   if (m_ui)
     m_ui->Hide();
   if(m_active_session==ipc_id)m_active_session = 0;
@@ -502,6 +526,8 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
       reinterpret_cast<RimeWithWeaselHandler*>(context_object);
   if (!self || !message_type || !message_value)
     return;
+  // Internal persistence metadata is not a language/status notification.
+  if(!strcmp(message_type,"property")&&!strncmp(message_value,"bihua_store_",12))return;
   m_message_type = message_type;
   m_message_value = message_value;
   if (RIME_API_AVAILABLE(rime_api, get_state_label) &&
@@ -521,6 +547,9 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
                                             LPWSTR buffer) {
   std::string app_name;
   std::string client_type;
+  bool server_candidate_ui=false;
+  bool bounded_ipc=false,tray_only_mode=false;
+  std::string frontend_build;
   // parse request text
   wbufferstream bs(buffer, WEASEL_IPC_BUFFER_LENGTH);
   std::wstring line;
@@ -538,6 +567,11 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
       app_name = wtou8(lwr.substr(kClientAppKey.length()));
     }
     const std::wstring kClientTypeKey = L"session.client_type=";
+    if(line==L"session.server_candidate_ui=1")server_candidate_ui=true;
+    if(line==L"session.bounded_ipc=1")bounded_ipc=true;
+    if(line==L"session.tray_only_mode=1")tray_only_mode=true;
+    const std::wstring kBuild=L"session.frontend_build=";
+    if(starts_with(line,kBuild))frontend_build=wtou8(line.substr(kBuild.size()));
     if (starts_with(line, kClientTypeKey)) {
       client_type = wtou8(line.substr(kClientTypeKey.length()));
     }
@@ -559,6 +593,10 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
   }
   // ime | tsf
   rime_api->set_property(session_id, "client_type", client_type.c_str());
+  rime_api->set_option(session_id,"bihua_server_candidate_ui",server_candidate_ui);
+  rime_api->set_property(session_id,"bihua_frontend_build",frontend_build.c_str());
+  rime_api->set_option(session_id,"bihua_bounded_ipc",bounded_ipc);
+  rime_api->set_option(session_id,"bihua_tray_only_mode",tray_only_mode);
   // inline preedit
   bool inline_preedit =
       session_status.style.inline_preedit && (client_type == "tsf");
@@ -593,7 +631,6 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
 }
 
 void RimeWithWeaselHandler::StartMaintenance() {
-  m_session_status_map.clear();
   Finalize();
   _UpdateUI(0);
 }
@@ -613,13 +650,17 @@ void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
   // from no-session client, not actual typing session
   if (!ipc_id) {
     if (m_global_ascii_mode && opt == "ascii_mode") {
-      for (auto& pair : m_session_status_map)
-        rime_api->set_option(to_session_id(pair.first), "ascii_mode", val);
+      for (auto& pair : m_session_status_map) {
+        rime_api->set_option(pair.second.session_id, "ascii_mode", val);
+        _DrainAssociation(pair.second.session_id);
+      }
     } else {
       rime_api->set_option(to_session_id(m_active_session), opt.c_str(), val);
+      _DrainAssociation(to_session_id(m_active_session));
     }
   } else {
     rime_api->set_option(to_session_id(ipc_id), opt.c_str(), val);
+    _DrainAssociation(to_session_id(ipc_id));
   }
 }
 
@@ -637,6 +678,7 @@ bool RimeWithWeaselHandler::_IsDeployerRunning() {
 }
 
 void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+  if(!m_probe_user.empty())return;
   _UpdateMouse(ipc_id);
   if(m_mouse_enabled){if(m_ui)m_ui->Hide();return;}
   // if m_ui nullptr, _UpdateUI meaningless
@@ -667,11 +709,12 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
   if (weasel_status.composing && !is_tsf) {
     m_ui->Update(weasel_context, weasel_status);
     m_ui->Show();
-  } else if (!_ShowMessage(weasel_context, weasel_status) && !is_tsf) {
+  } else if (!is_tsf && !_ShowMessage(weasel_context, weasel_status)) {
     m_ui->Hide();
     m_ui->Update(weasel_context, weasel_status);
   }
 
+  if(is_tsf)m_ui->Hide();
   _RefreshTrayIcon(session_id, _UpdateUICallback);
 
   m_message_type.clear();
@@ -796,6 +839,9 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
 }
 
 bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+  // Mode changes are tray-only, independent of user notification settings.
+  if(m_message_type=="option"&&
+      (m_message_value=="ascii_mode"||m_message_value=="!ascii_mode"))return false;
   // show as auxiliary string
   std::wstring& tips(ctx.aux.str);
   bool show_icon = false;
@@ -873,6 +919,8 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
     messages.push_back(std::string("commit=") + commit_text + '\n');
     rime_api->free_commit(&commit);
   }
+  // Capture text before any persistence acknowledgement can trigger observers.
+  _DrainAssociation(session_id);
 
   bool is_composing = false;
   RIME_STRUCT(RimeStatus, status);
@@ -892,9 +940,10 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
     if (m_global_ascii_mode &&
         (session_status.status.is_ascii_mode != status.is_ascii_mode)) {
       for (auto& pair : m_session_status_map) {
-        if (pair.first != ipc_id)
-          rime_api->set_option(to_session_id(pair.first), "ascii_mode",
-                               !!status.is_ascii_mode);
+        if (pair.first != ipc_id) {
+          rime_api->set_option(pair.second.session_id, "ascii_mode", !!status.is_ascii_mode);
+          _DrainAssociation(pair.second.session_id);
+        }
       }
     }
     session_status.status = status;
@@ -997,6 +1046,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   // configuration information
   messages.push_back(std::string("config.mouse_selection_enabled=")+std::to_string(m_mouse_selection?1:0)+'\n');
   messages.push_back(std::string("config.mouse_panel_enabled=")+std::to_string(m_mouse_enabled?1:0)+'\n');
+  messages.push_back(std::string("config.server_candidate_ui=")+std::to_string(rime_api->get_option(session_id,"bihua_server_candidate_ui")?1:0)+'\n');
   actions.insert("config");
   messages.push_back(std::string("config.inline_preedit=") +
                      std::to_string((int)session_status.style.inline_preedit) +
@@ -1207,7 +1257,9 @@ void RimeWithWeaselHandler::_UpdateShowNotifications(RimeConfig* config,
 
 // update ui's style parameters, ui has been check before referenced
 static void _UpdateUIStyle(RimeConfig* config, UI* ui, bool initialize) {
-  UIStyle& style(ui->style());
+  _ReadUIStyle(config,ui->style(),initialize);
+}
+static void _ReadUIStyle(RimeConfig* config, UIStyle& style, bool initialize) {
   const std::function<void(std::wstring&)> rmspace = [](std::wstring& str) {
     str = std::regex_replace(str, std::wregex(L"\\s*(,|:|^|$)\\s*"), L"$1");
   };
@@ -1517,7 +1569,7 @@ void RimeWithWeaselHandler::_GetStatus(Status& stat,
         // refresh icon after schema changed
         _RefreshTrayIcon(session_id, _UpdateUICallback);
         m_ui->style() = session_status.style;
-        if (m_show_notifications.find("schema") != m_show_notifications.end() &&
+        if (!_IsSessionTSF(session_id) && m_show_notifications.find("schema") != m_show_notifications.end() &&
             m_show_notifications_time > 0) {
           ctx.aux.str = stat.schema_name;
           m_ui->Update(ctx, stat);
@@ -1595,3 +1647,9 @@ bool RimeWithWeaselHandler::ActivateBihua() {
 #include <BihuaMouseBackend.h>
 
 #include <BihuaPhysicalBackend.h>
+#include <BihuaRuntimeSettingsImpl.h>
+#include <BihuaRuntimeSettingsProbe.h>
+
+#include <BihuaAssociationBackend.h>
+
+#include <BihuaAssociationProbe.h>

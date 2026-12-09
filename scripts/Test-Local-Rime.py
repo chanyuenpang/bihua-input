@@ -56,7 +56,7 @@ def main():
     if args.association_runtime:
         schema = schema.replace('  personal_association: false', '  personal_association: true')
         if not args.reuse:
-            for name in ('bihua_association_core.lua', 'bihua_association_runtime.lua', 'bihua_association_store.lua', 'bihua_feedback_episode.lua', 'bihua_json.lua'):
+            for name in ('bihua_association_core.lua', 'bihua_association_runtime.lua', 'bihua_association_store.lua', 'bihua_association_delta.lua', 'bihua_feedback_episode.lua', 'bihua_json.lua'):
                 shutil.copy2(root / 'rime/lua' / name, user / 'lua')
         if args.static_association:
             schema = schema.replace('  static_association: false', '  static_association: true')
@@ -108,7 +108,7 @@ end, func=matcher.func, fini=matcher.fini}
         shutil.copy2(root / 'rime/lua/bihua_association_core.lua', user / 'lua')
         shutil.copy2(root / 'tests/lua/association_spec.lua', user / 'lua')
         shutil.copy2(root / 'tests/lua/association_store_spec.lua', user / 'lua')
-        for name in ('bihua_association_store.lua', 'bihua_feedback_episode.lua', 'bihua_json.lua'):
+        for name in ('bihua_association_store.lua', 'bihua_association_delta.lua', 'bihua_feedback_episode.lua', 'bihua_json.lua'):
             shutil.copy2(root / 'rime/lua' / name, user / 'lua')
         shutil.copy2(root / 'rime/lua/bihua_phrase_query.lua', user / 'lua')
         shutil.copy2(root / 'tests/lua/phrase_query_spec.lua', user / 'lua')
@@ -415,11 +415,12 @@ end, func=matcher.func, fini=matcher.fini}
         for confirm_key in [0x20, 0xFF0D, 0xFFB0, 0xFF8D]:
             current = query('hhpd')['candidates']
             expected_first = current[0]
+            before_enter=snapshot()
             key(confirm_key)
             actual_commit = read_commit()
-            assert actual_commit == expected_first, ('Keypad confirmation failed', confirm_key, expected_first, actual_commit, snapshot())
-            if args.association_runtime and confirm_key in (0xFF0D, 0xFF8D):
-                assert not snapshot()['preedit'] and not snapshot()['candidates'], ('Enter did not close prediction', confirm_key, snapshot())
+            if confirm_key in (0xFF0D,0xFF8D):
+                assert actual_commit=='' and snapshot()==before_enter,('Enter selected a candidate',confirm_key,snapshot())
+            else:assert actual_commit == expected_first, ('Keypad confirmation failed', confirm_key, expected_first, actual_commit, snapshot())
             key(0xFF1B)
         result['keypad_zero_enter_confirmation'] = 'PASS'
         if args.association_runtime and args.static_association:
@@ -427,9 +428,9 @@ end, func=matcher.func, fini=matcher.fini}
             prediction = snapshot()['candidates']
             assert prediction, 'Space stopped showing continuous predictions'
             key(0xFF0D)
-            assert read_commit() == prediction[0]
-            assert not snapshot()['preedit'] and not snapshot()['candidates'], 'Enter kept prediction chain open'
-            result['enter_closes_prediction_space_continues'] = 'PASS'
+            assert read_commit() == '' and snapshot()['candidates']==prediction,'Enter selected a prediction'
+            key(0xFF1B)
+            result['enter_passes_prediction_space_continues'] = 'PASS'
         pages = {}
         for label, previous, following in [('minus_equal', ord('-'), ord('=')),
                                             ('brackets', ord('['), ord(']')),

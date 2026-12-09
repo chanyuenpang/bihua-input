@@ -56,5 +56,12 @@ struct BihuaMouseView {
     }
     navigation=base+index;++revision;return LocalMove;
   }
+  Move NavigateKeypad(int direction,bool centerStart){
+    if(centerStart && navigation<base && count>0){
+      navigation=base+(std::min)(direction==Left?3:4,(std::min)(count,columns)-1);
+      ++revision;return LocalMove;
+    }
+    return Navigate(direction);
+  }
   void DisableNavigation(){if(navigation!=-1){navigation=-1;++revision;}}
 };

@@ -7,12 +7,18 @@ import json
 import os
 from pathlib import Path
 import threading
+import sys
+import time
 import struct
 import zlib
 
 from key_bindings import ACTIONS, LETTER, KEYPAD, physical_vk, physical_key, parse_key, reserved_reason, overlaps, validate as validate_keys, assign as assign_key
 import appearance
 import stroke_icons
+
+SETTINGS_CLASS='BihuaNativeSettingsV20'
+BINDING_PROPERTY='BihuaSettingsViewV1'
+SMOKE_REPORT=None
 
 PAGES=(('keys','键盘与按键'),('mouse','鼠标面板'),('paging','候选与翻页'),
        ('prediction','本地联想'),('words','个人词库'),('strokes','个人笔顺'),('appearance','外观'))
@@ -120,7 +126,8 @@ def show_native_window(handle):
     u.ShowWindow(handle,9)
 
 class Window:
-    def __init__(self,service,smoke=None,initial_page='keys'):
+    def __init__(self,service,smoke=None,initial_page='keys',binding=None):
+        self.binding=binding
         self.service=service;self.state=service.state();self.controls={};self.groups={};self.handlers={};self.options={}
         self.next_id=100;self.busy=False;self.dirty=False;self.result=None;self.smoke=smoke;self.icon_actions={}
         self.key_values={};self.key_styles={};self.capture_name=None;self.hook=None;self.button_info={};self.positions={};self.page='keys';self.preview_dark=False;self.appearance_font='Microsoft YaHei'
@@ -128,7 +135,7 @@ class Window:
         self.brushes={name:g.CreateSolidBrush(color) for name,color in COLORS.items()}
         self.instance=k.GetModuleHandleW(None)
         self.proc=PROC(self.wndproc)
-        wc=WNDCLASS(0,self.proc,0,0,self.instance,None,u.LoadCursorW(None,c.c_void_p(32512)),self.brushes['background'],None,'BihuaNativeSettingsV18')
+        wc=WNDCLASS(0,self.proc,0,0,self.instance,None,u.LoadCursorW(None,c.c_void_p(32512)),self.brushes['background'],None,SETTINGS_CLASS)
         if not u.RegisterClassW(c.byref(wc)) and c.get_last_error()!=1410: raise c.WinError(c.get_last_error())
         self.hwnd=u.CreateWindowExW(0,wc.name,'笔画设置',0x00ca0000,100,40,int(980*self.scale),int(620*self.scale),None,None,self.instance,None)
         if not self.hwnd: raise c.WinError(c.get_last_error())
@@ -373,9 +380,10 @@ class Window:
         self.label('候选与翻页',246,32,height=38,page='paging')
         self.checkbox('arrow_navigation','方向键选字 · ↓ 展开五行，首行 ↑ 收起',100,'paging',246,650)
         self.label('左右移动；空格 / 小键盘 0 确认。',246,142,650,page='paging')
-        self.label('翻页快捷键',246,202,page='paging')
+        self.checkbox('keypad_center_start','小键盘 / 首次选第 4 项，* 首次选第 5 项',185,'paging',246,650)
+        self.label('翻页快捷键',246,244,page='paging')
         for i,(name,title) in enumerate([('page_minus','减号 / 等号　− / ='),('page_brackets','左右中括号　[ / ]'),('page_comma','逗号 / 句号　, / .'),('page_tab','Shift+Tab / Tab（键盘模式）'),('page_keypad','小键盘　− 上一页 / + 下一页')]):
-            self.checkbox(name,title,246+i*46,'paging',246,650)
+            self.checkbox(name,title,286+i*46,'paging',246,650)
         self.label('本地联想',246,32,height=38,page='prediction')
         self.checkbox('association','开启本地联想',100,'prediction')
         self.label('最多展示页数（每页 9 个）',230,168,350,page='prediction')
@@ -467,6 +475,11 @@ class Window:
             for action in ACTIONS: self.set_value(device+'_'+action,s[device+'_keys'][action])
         self.set_value('symbol_toggle',s['symbol_toggle'])
         self.refresh_words();self.refresh_strokes();self.dirty=False
+        if self.binding:
+            from settings_runtime import runtime_binding
+            self.binding=runtime_binding(self.service.directory,panel.ROOT)
+            u.SetPropW.argtypes=[w.HWND,w.LPCWSTR,w.HANDLE]
+            if not u.SetPropW(self.hwnd,BINDING_PROPERTY,w.HANDLE(binding_tag(self.binding))):raise c.WinError(c.get_last_error())
         u.SetWindowTextW(self.status,'已读取当前设置')
 
     def values(self):
@@ -566,7 +579,7 @@ class Window:
         self.cancel_capture()
         try:
             preview=self.service.preview(self.values())
-            if u.MessageBoxW(self.hwnd,'应用当前按键、联想及外观设置？\n应用时输入法会短暂重新部署。','保存并应用',0x24)!=6: return
+            if u.MessageBoxW(self.hwnd,'应用当前按键、联想及外观设置？','保存并应用',0x24)!=6: return
             self.busy=True;u.EnableWindow(self.controls['save'],False)
             u.SetWindowTextW(self.status,'正在保存并应用…')
             def apply():
@@ -763,7 +776,7 @@ class Window:
                     self.show(page);self.snapshot(self.smoke.with_name(self.smoke.stem+'-'+page+'.png'))
                 aware=bool(u.AreDpiAwarenessContextsEqual(u.GetWindowDpiAwarenessContext(self.hwnd),c.c_void_p(-4)))
                 assert aware
-                self.smoke.write_text(json.dumps({'result':'PASS','native_controls':len(self.controls),'settings_categories':dict(PAGES),'all_category_visibility_and_navigation':True,'mouse_interaction_switches_visible_and_previewed':True,'unicode_item_readback':True,'key_capture_duplicate_reserved_device_escape_focus':True,'preset_custom_preview':True,'appearance_theme_font_layout':True,'appearance_schemes':len(self.state['appearance']['schemes']),'writes_config':False,'dpi':self.dpi,'scale':self.scale,'font_face':self.font_face,'per_monitor_v2':aware}),encoding='utf-8')
+                self.smoke.write_text(json.dumps({'result':'PASS','native_controls':len(self.controls),'settings_categories':dict(PAGES),'all_category_visibility_and_navigation':True,'mouse_interaction_switches_visible_and_previewed':True,'unicode_item_readback':True,'key_capture_duplicate_reserved_device_escape_focus':True,'preset_custom_preview':True,'appearance_theme_font_layout':True,'appearance_schemes':len(self.state['appearance']['schemes']),'writes_config':False,'production_forwarding':False,'dpi':self.dpi,'scale':self.scale,'font_face':self.font_face,'per_monitor_v2':aware}),encoding='utf-8')
                 self.dirty=False;u.DestroyWindow(hwnd);return 0
             if msg==2:
                 self.cancel_capture();u.PostQuitMessage(0);return 0
@@ -815,22 +828,117 @@ def font_dialog(owner,face,size,dpi):
     dialog=c.WinDLL('comdlg32').ChooseFontW;dialog.argtypes=[c.POINTER(CHOOSEFONT)];dialog.restype=w.BOOL
     return (font.face,max(8,min(72,round(chooser.points/10)))) if dialog(c.byref(chooser)) else None
 
+def existing_settings_window(binding):
+    # A previous release must not capture the current settings shortcut. Ask
+    # the old window to close normally, preserving its unsaved-change prompt.
+    k.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD];k.OpenProcess.restype=w.HANDLE
+    k.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,c.POINTER(w.DWORD)]
+    k.CloseHandle.argtypes=[w.HANDLE]
+    u.GetWindowThreadProcessId.argtypes=[w.HWND,c.POINTER(w.DWORD)]
+    u.IsWindow.argtypes=[w.HWND];u.IsWindow.restype=w.BOOL
+    u.GetPropW.argtypes=[w.HWND,w.LPCWSTR];u.GetPropW.restype=c.c_size_t
+    for name in [SETTINGS_CLASS,'BihuaNativeSettingsV19','BihuaNativeSettingsV18']:
+        previous=u.FindWindowW(name,None)
+        if not previous:continue
+        pid=w.DWORD();u.GetWindowThreadProcessId(previous,c.byref(pid))
+        process=k.OpenProcess(0x1000,False,pid.value)
+        if not process:raise RuntimeError('无法确认已打开设置窗口的所属程序，请稍后重试。')
+        buffer=c.create_unicode_buffer(32768);length=w.DWORD(len(buffer))
+        try:
+            if not k.QueryFullProcessImageNameW(process,0,buffer,c.byref(length)):
+                raise RuntimeError('无法确认已打开设置窗口的所属程序，请稍后重试。')
+        finally:k.CloseHandle(process)
+        executable=Path(buffer.value).resolve();current=Path(sys.executable).resolve()
+        if executable==current and name==SETTINGS_CLASS and u.GetPropW(previous,BINDING_PROPERTY)==binding_tag(binding):return previous
+        # Only close this product's bundled settings interpreter, never an
+        # unrelated process that happens to register the same window class.
+        base=Path(__file__).resolve().parent.parent.parent
+        if executable.name.lower()!='pythonw.exe' or executable.parent.name.lower()!='python' or executable.parent.parent.parent!=base:
+            raise RuntimeError('已有设置窗口不属于当前安装，请先正常关闭该窗口。')
+        u.PostMessageW(previous,0x10,0,0)
+        deadline=time.monotonic()+120
+        while u.IsWindow(previous):
+            if time.monotonic()>=deadline:return False
+            time.sleep(.05)
+    return None
+
+class SettingsWindowLock:
+    def __init__(self,binding):
+        from settings_runtime import file_identity
+        import hashlib
+        self.name='Local\\BihuaSettingsWindow-'+hashlib.sha256(file_identity(Path(binding['user_directory'])).encode()).hexdigest()
+        self.handle=None;self.owned=False
+    def __enter__(self):
+        k.CreateMutexW.argtypes=[c.c_void_p,w.BOOL,w.LPCWSTR];k.CreateMutexW.restype=w.HANDLE
+        k.WaitForSingleObject.argtypes=[w.HANDLE,w.DWORD];k.ReleaseMutex.argtypes=[w.HANDLE];k.CloseHandle.argtypes=[w.HANDLE]
+        self.handle=k.CreateMutexW(None,False,self.name)
+        if not self.handle:raise c.WinError(c.get_last_error())
+        self.owned=k.WaitForSingleObject(self.handle,5000) in (0,0x80)
+        if not self.owned:k.CloseHandle(self.handle);self.handle=None;raise RuntimeError('设置窗口正在交接，请先处理原窗口提示。')
+        return self
+    def __exit__(self,*_):
+        if self.owned:k.ReleaseMutex(self.handle)
+        if self.handle:k.CloseHandle(self.handle)
+
+def binding_tag(binding):return int(binding['view_fingerprint'][:16],16) or 1
+
+def smoke_directory(directory,report):
+    if directory is None:raise ValueError('smoke 必须指定独立目录')
+    user=Path(directory).resolve();output=Path(report).resolve()
+    if not user.is_relative_to(panel.ROOT.resolve()) or not output.is_relative_to(panel.ROOT.resolve()):raise ValueError('smoke 路径必须位于验证安装或项目目录内')
+    if (user/'.bihua-settings-smoke').read_bytes()!=b'Bihua settings UI smoke\n':raise ValueError('smoke 目录缺少隔离标记')
+    import winreg
+    candidates=[Path(os.environ['APPDATA'])/'Rime']
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Rime\Weasel') as key:candidates.append(Path(winreg.QueryValueEx(key,'RimeUserDir')[0]))
+    except OSError:pass
+    if any(user==candidate.resolve() for candidate in candidates):raise ValueError('smoke 禁止使用生产配置目录')
+    if output==user or output.suffix.lower()!='.json':raise ValueError('smoke 报告必须是独立JSON文件')
+    return user,output
+
+def window_receipt(binding,status,**fields):
+    value={key:binding[key] for key in ('runtime_root','user_directory','view_fingerprint','binding_version')}
+    value.update(status=status,worker_pid=os.getpid(),package_identity=None,window_class=SETTINGS_CLASS,**fields)
+    (panel.ROOT/'settings-window.json').write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
+
 def main():
+    global SMOKE_REPORT
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--rime-dir',type=Path,default=Path(os.environ['APPDATA'])/'Rime')
+    parser.add_argument('--rime-dir',type=Path)
     parser.add_argument('--smoke',type=Path)
+    parser.add_argument('--server-owned',action='store_true')
     parser.add_argument('--page',choices=[page for page,_ in PAGES],default='keys')
     args=parser.parse_args()
-    previous=u.FindWindowW('BihuaNativeSettingsV18',None)
-    if previous and not args.smoke:
-        u.SendMessageW(previous,0x8002,[page for page,_ in PAGES].index(args.page),0);return
-    Window(panel.Settings(args.rime_dir),args.smoke,args.page).run()
+    if args.smoke:
+        if args.server_owned:raise ValueError('生产入口与smoke模式不能混用')
+        user,SMOKE_REPORT=smoke_directory(args.rime_dir,args.smoke)
+        Window(panel.Settings(user,deploy=lambda:None),SMOKE_REPORT,args.page).run();return
+    if args.rime_dir is not None:raise ValueError('生产设置目录由输入法后台指定')
+    if not args.server_owned:
+        subprocess=__import__('subprocess')
+        subprocess.Popen([str(panel.ROOT/'BihuaSettingsLauncher.exe'),'--page',args.page],creationflags=subprocess.CREATE_NO_WINDOW);return
+    from settings_runtime import runtime_binding
+    binding=runtime_binding(runtime=panel.ROOT)
+    with SettingsWindowLock(binding):
+        binding=runtime_binding(runtime=panel.ROOT)
+        previous=existing_settings_window(binding)
+        if previous is False:
+            window_receipt(binding,'handover_pending');return
+        if previous:
+            result=c.c_size_t()
+            u.SendMessageTimeoutW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM,w.UINT,w.UINT,c.POINTER(c.c_size_t)]
+            if not u.SendMessageTimeoutW(previous,0x8002,[page for page,_ in PAGES].index(args.page),0,2,500,c.byref(result)):
+                raise RuntimeError('设置窗口暂时没有响应，请稍后重试。')
+            pid=w.DWORD();u.GetWindowThreadProcessId(previous,c.byref(pid))
+            window_receipt(binding,'reused',window_pid=pid.value);return
+        window=Window(panel.Settings(Path(binding['user_directory'])),initial_page=args.page,binding=binding)
+        window_receipt(binding,'ready',window_pid=os.getpid())
+    window.run()
 
 if __name__=='__main__':
     try: main()
     except Exception as error:
         if '--smoke' in __import__('sys').argv:
-            args=__import__('sys').argv
-            Path(args[args.index('--smoke')+1]).write_text(json.dumps({'result':'FAIL','error':str(error)}),encoding='utf-8')
+            if SMOKE_REPORT:SMOKE_REPORT.write_text(json.dumps({'result':'FAIL','error':str(error)}),encoding='utf-8')
         else: u.MessageBoxW(None,str(error),'无法打开笔画设置',0x10)
         raise

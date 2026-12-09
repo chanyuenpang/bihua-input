@@ -30,7 +30,7 @@ def main():
               '--user-dir', str(user), '--association-runtime']
 
     def run(extra):
-        process = subprocess.run(common + extra, cwd=root, capture_output=True, text=True, encoding='utf-8')
+        process = subprocess.run(common + extra, cwd=root, capture_output=True, text=True, encoding='utf-8', errors='replace')
         if process.returncode:
             raise RuntimeError(process.stdout + '\n' + process.stderr)
         return json.loads(process.stdout)

@@ -4,6 +4,7 @@ local Store = require("bihua_association_store")
 local Episode = require("bihua_feedback_episode")
 local M = {}
 local sessions = {}
+local initialization_count=0
 local function neutral_boundary(ctx,env)
   if ctx:get_property("bihua_feedback_neutral_boundary")=="" then return false end
   ctx:set_property("bihua_feedback_neutral_boundary","")
@@ -58,7 +59,7 @@ function M.expose(ctx,first,count)
   capture_range(ctx,env,first,count)
 end
 local function persist(ctx, env)
-  local saved,reason=Store.save(env.association_store)
+  local saved,reason=Store.save(env.association_store,ctx)
   env.association=env.association_store.state
   ctx:set_property("bihua_personal_storage_status",env.association_store.status)
   if not saved then log.error("bihua feedback save: "..tostring(reason)) end
@@ -128,15 +129,16 @@ function M.before_key(key,ctx)
   end
 end
 
-function M.filter(input,ctx)
+function M.filter(input,ctx,emit)
+  emit=emit or yield
   if ctx:get_property('bihua_symbol_active')~='' or ctx:get_property('bihua_symbol_transition')~='' then
-    for candidate in input:iter() do yield(candidate) end
+    for candidate in input:iter() do emit(candidate) end
     return
   end
   local env=sessions[ctx:get_property("bihua_feedback_session")]
   local carry=env and env.association_carry
   if not carry or not ctx.input:match("^[hspnz?]+$") then
-    for candidate in input:iter() do yield(candidate) end
+    for candidate in input:iter() do emit(candidate) end
     return
   end
   local candidates,by_text={},{}
@@ -179,22 +181,26 @@ function M.filter(input,ctx)
     end
   end
   ctx:set_property("bihua_carried_count",tostring(#promoted))
-  for _,candidate in ipairs(promoted) do yield(candidate) end
+  for _,candidate in ipairs(promoted) do emit(candidate) end
   for _,candidate in ipairs(candidates) do
-    if not carry.active[candidate.text] then yield(candidate) end
+    if not carry.active[candidate.text] then emit(candidate) end
   end
 end
 
 function M.init(env)
+  initialization_count=initialization_count+1
+  env.engine.context:set_property('bihua_association_init_count',tostring(initialization_count))
   env.association_store = Store.open(rime_api.get_user_data_dir() .. "/bihua_personal_association_v1.jsonl")
+  Store.attach(env.association_store, env.engine.context)
   env.association = env.association_store.state
   local config = env.engine.schema.config
-  env.prediction_limit = 9 * math.max(1, math.min(5, config:get_int("bihua_association/pages") or 5))
+  local runtime=require('bihua_runtime_settings').current(env.engine.context)
+  env.prediction_limit = 9 * math.max(1, math.min(5, runtime and runtime.pages or config:get_int("bihua_association/pages") or 5))
   env.page_size=math.max(1,math.min(9,config:get_int("menu/page_size") or 9))
   env.association_session = tostring(env)
   env.association_rows = {}
   env.association_depth = 0
-  if env.engine.schema.config:get_bool("bihua_matcher/static_association") then
+  if runtime and runtime.association or not runtime and env.engine.schema.config:get_bool("bihua_matcher/static_association") then
     local ok, data = pcall(require, "bihua_local_associations")
     if ok and type(data) == "table" then env.static_associations = data
     else log.error("bihua static association profile unavailable") end
@@ -259,7 +265,7 @@ function M.init(env)
     end
     env.association_carry=nil
     ctx:set_property("bihua_carried_count","")
-    local saved, reason = Store.save(env.association_store)
+    local saved, reason = Store.save(env.association_store,ctx)
     env.association = env.association_store.state
     ctx:set_property("bihua_personal_storage_status", env.association_store.status)
     if not saved then log.error("bihua personal association: " .. tostring(reason)) end

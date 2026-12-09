@@ -27,9 +27,11 @@ function M.init(env)
       context:set_property("bihua_selection_input", "")
     end)
   end
+  require('bihua_runtime_settings').register(env)
 end
 
 function M.fini(env)
+  require('bihua_runtime_settings').unregister(env)
   require('bihua_symbol_mode').fini(env)
   require('bihua_character_learning').fini(env)
   if env.phrase_runtime then env.phrase_runtime.fini(env) end
@@ -39,6 +41,7 @@ function M.fini(env)
 end
 
 function M.func(input, segment, env)
+  require('bihua_runtime_settings').refresh(env.engine.context)
   if require('bihua_symbol_mode').translate(segment,env) then return end
   local aliases = env.personal_runtime.refresh(env)
   if env.association_runtime and env.association_runtime.translate(segment, env) then return end

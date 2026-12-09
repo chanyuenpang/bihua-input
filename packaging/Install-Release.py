@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+import traceback
 import uuid
 import winreg
 import yaml
@@ -57,7 +58,10 @@ def server_info():
     finally:kernel.CloseHandle(process)
 
 def wait_for_server():
-    deadline=time.monotonic()+30
+    # A measured cold Rime session took 38 seconds on the development machine.
+    # Do not repeatedly kill five-second probes while the same initialization
+    # is still running. Keep one request alive within a bounded total budget.
+    deadline=time.monotonic()+90
     last_error=None
     while time.monotonic()<deadline:
         try:
@@ -67,7 +71,9 @@ def wait_for_server():
                 if not info:run(['schtasks.exe','/Run','/TN','BihuaInputMethod'],capture_output=True)
                 time.sleep(.5)
                 continue
-            run([APP/'WeaselServer.exe','/bihua-engine-probe'],timeout=5)
+            remaining=deadline-time.monotonic()
+            if remaining<=0:break
+            run([APP/'WeaselServer.exe','/bihua-engine-probe'],timeout=remaining)
             current=server_info()
             if current and current['pid']==info['pid'] and current['path']==info['path']:return
         except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
@@ -117,7 +123,7 @@ def powershell(script):
     return result.stdout.decode('utf-8-sig',errors='replace').strip()
 def verify():
     manifest=json.loads((APP/'release-manifest.json').read_text(encoding='utf-8-sig'))
-    assert manifest['product']=='BihuaInput' and manifest['version']=='0.6.31'
+    assert manifest['product']=='BihuaInput' and manifest['version']=='0.6.43'
     for name,expected in manifest['files'].items():
         target=(APP/name).resolve();assert target.is_relative_to(APP)
         if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=expected:raise ValueError('安装文件损坏：'+name)
@@ -158,18 +164,69 @@ def restore_task(xml,backup):
     elif current:run(['schtasks.exe','/Delete','/TN','BihuaInputMethod','/F'],capture_output=True)
 def helper(mode,*args):
     output=APP/('profile-'+uuid.uuid4().hex+'.json')
-    run([APP/'BihuaProfileSetup.exe',mode,Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.12',output,*args])
+    run([APP/'BihuaProfileSetup.exe',mode,Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.16',output,*args])
     return json.loads(output.read_text(encoding='utf-8-sig'))
+
+def language_list():
+    from language_profile import inspect
+    return inspect(powershell)
+
+def install_language(before=None):
+    from language_profile import apply
+    return apply(powershell,before)
+
+def default_input_tip():
+    from language_profile import default_tip
+    return default_tip()
+
+def observe_handover():
+    from settings_pipe import transact,QUERY
+    observations=[];hosts=[];proof=[]
+    try:
+        for bits in [32,64]:
+            path=APP/('frontend-probe-'+str(bits)+'-'+uuid.uuid4().hex+'.json')
+            process=subprocess.Popen([str(APP/('BihuaFrontendProbe'+str(bits)+'.exe')),str(path)],creationflags=subprocess.CREATE_NO_WINDOW)
+            hosts.append((process,path))
+        deadline=time.monotonic()+8
+        while not all(path.exists() for _,path in hosts):
+            if time.monotonic()>=deadline or any(p.poll() is not None for p,path in hosts if not path.exists()):raise RuntimeError('新输入法前端未能在受控宿主中加载')
+            time.sleep(.05)
+        for process,path in hosts:
+            item=json.loads(path.read_text(encoding='utf-8-sig'));proof.append(item)
+            expected=Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.16'/('bihua'+str(item['bits'])+'.dll')
+            if item.get('result')!='PASS' or Path(item.get('module',''))!=expected:raise RuntimeError('输入法前端注册路径与已安装版本不一致：'+str(item))
+            item['sha256']=hashlib.sha256(expected.read_bytes()).hexdigest()
+            if item['sha256']!=hashlib.sha256((APP/expected.name).read_bytes()).hexdigest():raise RuntimeError('输入法前端模块校验失败')
+        deadline=time.monotonic()+6;stable=0
+        while time.monotonic()<deadline:
+            code,reply=transact(QUERY)
+            status=json.loads(reply) if code else {}
+            modern={client.get('app') for client in status.get('clients',[]) if client.get('generation')=='0.5.16' and all(client.get(k) for k in ['server_candidate_ui','bounded_ipc','tray_only_mode'])}
+            valid=bool({'bihuafrontendprobe32.exe','bihuafrontendprobe64.exe'}<=modern and status.get('legacy_sessions')==0 and not status.get('maintenance'))
+            observations.append(valid);stable=stable+1 if valid else 0
+            if stable>=3:break
+            time.sleep(.25)
+        if stable<3:raise RuntimeError('输入法前端交接未完成，已保留诊断；不能将混合版本报告为升级成功：'+json.dumps({'status':status,'observations':observations,'hosts':proof},ensure_ascii=False))
+        helper('--retire-previous')
+        return {'state':'observed','observations':observations,'previous_generation_retired':True,'hosts':proof}
+    finally:
+        for process,path in hosts:
+            try:process.wait(timeout=10)
+            except subprocess.TimeoutExpired:process.terminate();process.wait(timeout=3)
 def machine_profile():
-    dest=Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.12'
-    key=r'Software\Classes\CLSID\{1D31BF35-F1B8-4352-980E-B337264D82FB}\InprocServer32'
+    dest=Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.16'
+    key=r'Software\Classes\CLSID\{E7917D61-9CF4-5902-B472-CC3A5CCC784D}\InprocServer32'
     good=True
     for view,name in [(winreg.KEY_WOW64_64KEY,'bihua64.dll'),(winreg.KEY_WOW64_32KEY,'bihua32.dll')]:
         try:
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,key,0,winreg.KEY_READ|view) as handle:registered=winreg.QueryValue(handle,None)
             good=good and Path(registered)==dest/name and hashlib.sha256((dest/name).read_bytes()).digest()==hashlib.sha256((APP/name).read_bytes()).digest()
         except (FileNotFoundError,OSError):good=False
-    if good:return
+    if good:
+        try:
+            helper('--verify-machine')
+            return
+        except subprocess.CalledProcessError:pass
     class EXEC(c.Structure):
         _fields_=[('size',w.DWORD),('mask',w.ULONG),('window',w.HWND),('verb',w.LPCWSTR),('file',w.LPCWSTR),('parameters',w.LPCWSTR),('directory',w.LPCWSTR),('show',c.c_int),('instance',w.HINSTANCE),('idlist',c.c_void_p),('class_name',w.LPCWSTR),('class_key',w.HKEY),('hotkey',w.DWORD),('icon',w.HANDLE),('process',w.HANDLE)]
     output=APP/'machine-install.json'
@@ -179,20 +236,48 @@ def machine_profile():
     if not shell.ShellExecuteExW(c.byref(info)):raise RuntimeError('安装输入法组件需要管理员确认；尚未更改输入方案')
     kernel.WaitForSingleObject(info.process,120000);kernel.CloseHandle(info.process)
     if not output.exists() or json.loads(output.read_text(encoding='utf-8-sig')).get('phase')!='machine_registered':raise RuntimeError('Windows输入法组件注册未完成')
+def write_installed_file(target,contents):
+    if target.suffix.lower()!='.lnk':
+        target.write_bytes(contents)
+        return
+    # A mapped Start-menu link cannot be truncated or replaced in place.
+    # Retire its name first if necessary; existing readers retain the old file.
+    temporary=target.with_name('bihua-'+uuid.uuid4().hex+'.lnk')
+    try:
+        temporary.write_bytes(contents)
+        try:os.replace(temporary,target)
+        except OSError as error:
+            if getattr(error,'winerror',None) not in (5,32,1224) or not target.is_file():raise
+            retired=target.with_name('.bihua-retired-'+uuid.uuid4().hex+'.tmp')
+            os.rename(target,retired)
+            try:os.rename(temporary,target)
+            except BaseException:
+                os.rename(retired,target)
+                raise
+            try:retired.unlink()
+            except OSError:
+                kernel=c.WinDLL('kernel32',use_last_error=True)
+                kernel.SetFileAttributesW.argtypes=[w.LPCWSTR,w.DWORD]
+                kernel.SetFileAttributesW(str(retired),2)
+                print('Previous shortcut still mapped; retained: '+str(retired),flush=True)
+    finally:temporary.unlink(missing_ok=True)
+
 def install():
     verify()
     physical_install_directory()
-    if APP.resolve()!= (HOME/'0.6.31').resolve():raise ValueError('安装目录不是本机用户目录，请双击安装程序')
+    if APP.resolve()!= (HOME/'0.6.43').resolve():raise ValueError('安装目录不是本机用户目录，请双击安装程序')
     machine_profile()
     if RECEIPT.exists():
         old=json.loads(RECEIPT.read_text(encoding='utf-8-sig'))
         if old.get('status')=='installed':
+            install_language()
             create_task()
             info=server_info()
             if info and info['path']!=APP/'WeaselServer.exe':stop_owned_server()
             helper('--activate');run(['schtasks','/Run','/TN','BihuaInputMethod'],capture_output=True)
             wait_for_server()
-            return {'result':'PASS','already_installed':True,'frontend_reload_policy':'reopen_existing_applications'}
+            handover=observe_handover()
+            return {'result':'PASS','already_installed':True,'frontend_reload_policy':'activate_new_generation_for_session','handover':handover}
     backup=HOME/'installer-backups'/uuid.uuid4().hex;backup.mkdir(parents=True)
     old_profile=helper('--inspect')
     rime=reg_read(r'Software\Rime\Weasel','RimeUserDir')
@@ -202,15 +287,15 @@ def install():
     global_bytes=previous_global.read_bytes() if previous_global.exists() else None
     if global_bytes: (backup/'installation.json').write_bytes(global_bytes)
     previous_task=task_xml()
-    record={'status':'preparing','directory':str(APP),'backup':str(backup),'user':str(user),'profile':old_profile,'task':previous_task,'global_before':bool(global_bytes),'files':[],'registry':[]}
+    record={'status':'preparing','directory':str(APP),'backup':str(backup),'user':str(user),'profile':old_profile,'task':previous_task,'global_before':bool(global_bytes),'files':[],'registry':[],'language_before':language_list(),'default_tip_before':default_input_tip()}
     def put(target,contents):
         target=Path(target)
         for item in record['files']:
             if item['path']==str(target):
-                target.write_bytes(contents);item['installed_hash']=hashlib.sha256(contents).hexdigest();return
+                write_installed_file(target,contents);item['installed_hash']=hashlib.sha256(contents).hexdigest();return
         existing=target.exists();saved=backup/('file-'+str(len(record['files'])))
         if existing:shutil.copy2(target,saved)
-        target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(contents)
+        target.parent.mkdir(parents=True,exist_ok=True);write_installed_file(target,contents)
         record['files'].append({'path':str(target),'backup':str(saved) if existing else None,'installed_hash':hashlib.sha256(contents).hexdigest()})
     def setreg(path,name,value,kind=winreg.REG_SZ):
         item={'path':path,'name':name,'before':reg_read(path,name),'installed':{'value':value,'type':kind}};reg_write(path,name,item['installed']);record['registry'].append(item)
@@ -250,18 +335,20 @@ def install():
         contents='character\tstroke_digits\n'+''.join(char+'\t'+code+'\n' for char,code in sorted(standard.items()))
         panel.atomic_write(current,contents)
         panel.atomic_write(current.with_suffix('.sha256'),hashlib.sha256(contents.encode('utf-8')).hexdigest())
-        (APP/'settings-script.txt').write_text(str(APP/'scripts/Open-Settings.ps1')+'\n',encoding='utf-8')
         setreg(r'Software\Rime\Weasel','RimeUserDir',str(user))
         setreg(r'Software\Microsoft\Windows\CurrentVersion\Run','BihuaWeasel','schtasks.exe /Run /TN "BihuaInputMethod"')
-        previous_global.write_text(json.dumps({'status':'installed','version':'0.6.31','directory':str(APP)},indent=2),encoding='utf-8')
+        previous_global.write_text(json.dumps({'status':'installed','version':'0.6.43','directory':str(APP)},indent=2),encoding='utf-8')
         create_task()
         run([APP/'WeaselDeployer.exe','/deploy'])
         assert (user/'build/bihua_mvp.schema.yaml').exists(),'输入方案编译失败'
         helper('--activate')
+        install_language()
+        helper('--activate')
         run(['schtasks.exe','/Run','/TN','BihuaInputMethod'],capture_output=True);time.sleep(1)
         wait_for_server()
+        handover=observe_handover()
         path=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\BihuaInput'
-        for name,value in {'DisplayName':'笔画输入法','DisplayVersion':'0.6.31','Publisher':'笔画输入法项目','InstallLocation':str(APP),'UninstallString':'"'+str(APP/'Uninstall.exe')+'"'}.items():setreg(path,name,value)
+        for name,value in {'DisplayName':'笔画输入法','DisplayVersion':'0.6.43','Publisher':'笔画输入法项目','InstallLocation':str(APP),'UninstallString':'"'+str(APP/'Uninstall.exe')+'"'}.items():setreg(path,name,value)
         for name in ['NoModify','NoRepair']:setreg(path,name,1,winreg.REG_DWORD)
         start=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/笔画输入法';start.mkdir(parents=True,exist_ok=True)
         for name,target in [('笔画设置',APP/'BihuaSettingsLauncher.exe'),('卸载笔画输入法',APP/'Uninstall.exe')]:
@@ -273,15 +360,17 @@ def install():
                 powershell('$s=(New-Object -ComObject WScript.Shell).CreateShortcut('+psquote(temporary)+');$s.TargetPath='+psquote(target)+';$s.Save()')
                 put(start/(name+'.lnk'),temporary.read_bytes())
             finally:temporary.unlink(missing_ok=True)
-        record.update(status='installed',version='0.6.31',frontend_version='0.5.12',physical_event_protocol=1,shortcuts=str(start));RECEIPT.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
-        return {'result':'PASS','directory':str(APP),'user_data_preserved':True,'frontend_reload_policy':'reopen_existing_applications'}
+        record.update(status='installed',version='0.6.43',frontend_version='0.5.16',physical_event_protocol=1,shortcuts=str(start),handover=handover);RECEIPT.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
+        return {'result':'PASS','directory':str(APP),'user_data_preserved':True,'frontend_reload_policy':'activate_new_generation_for_session'}
     except BaseException:
         rollback(record)
         raise
 def rollback(record):
     for item in reversed(record['files']):
         target=Path(item['path'])
-        if item['backup']:shutil.copy2(item['backup'],target)
+        if item['backup']:
+            if target.suffix.lower()=='.lnk':write_installed_file(target,Path(item['backup']).read_bytes())
+            else:shutil.copy2(item['backup'],target)
         else:target.unlink(missing_ok=True)
     for item in reversed(record['registry']):
         if reg_read(item['path'],item['name'])==item['installed']:reg_write(item['path'],item['name'],item['before'])
@@ -294,21 +383,32 @@ def rollback(record):
     try:run([APP/'WeaselDeployer.exe','/deploy'])
     except Exception as error:(backup/'restore-deployment-warning.txt').write_text(str(error),encoding='utf-8')
     try:
-        old=record['profile'];flag='2' if old['own_enabled'] else '1' if old['stock_enabled'] else '0'
-        helper('--restore-user',flag,old['default_class'],old['default_profile'])
+        old=record['profile']
+        if 'owned_enable_mask' in old:helper('--restore-owned',str(old['owned_enable_mask']))
+        flag='2' if old['own_enabled'] else '1' if old['stock_enabled'] else '0'
+        helper('--restore-user',flag,old['default_class'],old['default_profile'],str(int(old.get('previous_enabled',False))),str(int(old['stock_enabled'])))
+        if 'language_before' in record:install_language(record['language_before'])
+        if 'default_tip_before' in record:reg_write(r'Control Panel\International\User Profile','InputMethodOverride',{'value':record['default_tip_before'],'type':winreg.REG_SZ} if record['default_tip_before'] else None)
     finally:
         if record['task']:subprocess.run(['schtasks','/Run','/TN','BihuaInputMethod'],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
 def uninstall():
     record=json.loads(RECEIPT.read_text(encoding='utf-8'))
-    stop_owned_server(APP/'WeaselServer.exe')
-    # Keep user changes made after installation. Personal dictionaries are never managed files.
-    managed={item['path'] for item in record['files']}
-    record['files']=[item for item in record['files'] if Path(item['path']).exists() and hashlib.sha256(Path(item['path']).read_bytes()).hexdigest()==item['installed_hash']]
-    rollback(record)
+    # Product removal is distinct from a failed upgrade's rollback. Restoring
+    # the preceding version here resurrects its backend and duplicate TIP.
+    if task_xml():create_task(enabled=False)
+    stop_owned_server()
+    helper('--disable-owned')
+    install_language([])
+    restore_task('',Path(record['backup']))
+    for item in record['registry']:
+        if reg_read(item['path'],item['name'])==item['installed']:reg_write(item['path'],item['name'],None)
+    (HOME/'installation.json').write_text(json.dumps({'status':'uninstalled','version':'0.6.43','directory':str(APP)}),encoding='utf-8')
     start=Path(record.get('shortcuts',''))
     if start.is_dir():
         for name in ['笔画设置.lnk','卸载笔画输入法.lnk']:
-            if str(start/name) not in managed:(start/name).unlink(missing_ok=True)
+            target=start/name
+            installed=next((item for item in record['files'] if item['path']==str(target)),None)
+            if installed and target.exists() and hashlib.sha256(target.read_bytes()).hexdigest()==installed['installed_hash']:target.unlink()
         if not list(start.iterdir()):start.rmdir()
     record['status']='uninstalled';RECEIPT.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
     return {'result':'PASS','personal_data_preserved':True,'shared_tsf_component_retained':True}
@@ -322,8 +422,10 @@ def validate():
     run([APP/'python/python.exe','-B',APP/'scripts/Test-Symbol-Mode.py','--runtime',APP,'--packaged','--user',APP/'.symbol-validation','--report',APP/'symbol-validation.json'])
     frontend=c.WinDLL(str(APP/'bihua64.dll'));protocol=frontend.BihuaGetPhysicalKeyProtocolVersion;protocol.argtypes=[];protocol.restype=w.UINT
     assert protocol()==1,'Windows frontend lacks physical event v1'
-    run([APP/'python/python.exe','-B',APP/'scripts/Native-Settings.py','--rime-dir',user,'--smoke',APP/'settings-validation.json'])
-    assert json.loads((APP/'settings-validation.json').read_text(encoding='utf-8-sig'))['result']=='PASS'
+    (user/'.bihua-settings-smoke').write_bytes(b'Bihua settings UI smoke\n')
+    run([APP/'BihuaSettingsLauncher.exe','--rime-dir',user,'--smoke',APP/'settings-validation.json'])
+    settings_check=json.loads((APP/'settings-validation.json').read_text(encoding='utf-8-sig'))
+    assert settings_check['result']=='PASS' and settings_check['writes_config'] is False and settings_check['production_forwarding'] is False
     result={'result':'PASS','files_verified':count,'runtime':json.loads((APP/'runtime-validation.json').read_text(encoding='utf-8-sig')),'mouse':json.loads((APP/'mouse-validation.json').read_text(encoding='utf-8-sig')),'carry':json.loads((APP/'carry-validation.json').read_text(encoding='utf-8-sig')),'settings':True,'scheduler_query':True,'windows_registration_tested':False}
     result['symbols']=json.loads((APP/'symbol-validation.json').read_text(encoding='utf-8-sig'));result['physical_event_protocol']=1
     (APP/'validation-results.json').write_text(json.dumps(result,indent=2),encoding='utf-8');return result
@@ -332,4 +434,6 @@ if __name__=='__main__':
         action=sys.argv[1] if len(sys.argv)>1 else 'install'
         print(json.dumps({'install':install,'uninstall':uninstall,'validate':validate}[action](),ensure_ascii=False))
     except BaseException as error:
-        (APP/'installation-error.log').write_text(str(error),encoding='utf-8');raise
+        try:(APP/'installation-error.log').write_text(traceback.format_exc(),encoding='utf-8')
+        except OSError as log_error:print('Cannot write secondary installation log: '+str(log_error),file=sys.stderr)
+        raise

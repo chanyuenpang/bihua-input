@@ -26,5 +26,9 @@ jobs:
         run: python -B scripts/Test-Personal-Stroke-Save.py
       - name: Verify installer migration and rollback
         run: python -B scripts/Test-Release-Transactions.py
+      - name: Verify owned input method list migration
+        run: python -B scripts/Test-Language-Profile.py
+      - name: Verify installer extraction and recovery
+        run: python -B scripts/Test-Bootstrap-Extraction.py
       - name: Verify physical key bindings and reassignment
         run: python -B scripts/Test-Physical-Key-Bindings.py

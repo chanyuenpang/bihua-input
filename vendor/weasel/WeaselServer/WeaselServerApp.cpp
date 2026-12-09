@@ -52,7 +52,7 @@ void WeaselServerApp::SetupMenuHandlers() {
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel", L"BihuaOriginalInstallDir", stock_dir);
   std::filesystem::path dir = own_dir;
   m_server.AddMenuHandler(ID_WEASELTRAY_BIHUA_SETTINGS,
-    std::bind(execute, own_dir / L"BihuaSettingsLauncher.exe", std::wstring()));
+    std::bind(execute, own_dir / L"BihuaSettingsLauncher.exe", std::wstring(L"--server-owned")));
   m_server.AddMenuHandler(ID_WEASELTRAY_QUIT,
                           [this] { return m_server.Stop() == 0; });
   m_server.AddMenuHandler(ID_WEASELTRAY_DEPLOY,

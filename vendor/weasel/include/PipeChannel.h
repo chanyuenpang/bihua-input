@@ -28,6 +28,7 @@ class PipeChannelBase {
   size_t _WritePipe(HANDLE p, size_t s, char* b);
   void _FinalizePipe(HANDLE& p);
   void _Receive(HANDLE pipe, LPVOID msg, size_t rec_len);
+  BOOL _ClientIO(HANDLE pipe,void* data,DWORD size,DWORD& count,bool write);
   /* Try to get a connection from client */
   HANDLE _ConnectServerPipe(std::wstring& pn);
   inline bool _Invalid(HANDLE p) const { return p == INVALID_HANDLE_VALUE; }
@@ -37,6 +38,8 @@ class PipeChannelBase {
   HANDLE hpipe;
 
   size_t received_body_bytes=0;
+  ULONGLONG deadline=0;
+  bool request_sent=false;
   bool has_body;
   const size_t buff_size;
   std::unique_ptr<char[]> buffer;
@@ -74,6 +77,7 @@ class PipeChannel : public PipeChannelBase {
 
   bool Connect() { return _Ensure(); }
   bool Connected() const { return !_Invalid(hpipe); }
+  bool RequestSent() const { return request_sent; }
   void Disconnect() { _FinalizePipe(hpipe); }
 
   size_t ReceivedBodyBytes()const{return received_body_bytes;}
@@ -98,10 +102,16 @@ class PipeChannel : public PipeChannelBase {
     return *this;
   }
 
-  _TyRes Transact(Msg& msg) {
-    _Ensure();
-    _Send(hpipe, msg);
-    return _ReceiveResponse();
+  _TyRes Transact(Msg& msg,DWORD timeout=100) {
+    deadline=GetTickCount64()+timeout;request_sent=false;
+    try {
+      if(!_Ensure())throw DWORD(ERROR_PIPE_NOT_CONNECTED);
+      _Send(hpipe, msg);
+      auto result=_ReceiveResponse();deadline=0;return result;
+    }catch(...){
+      Disconnect();ClearBufferStream();received_body_bytes=0;
+      memset(buffer.get(),0,buff_size);deadline=0;throw;
+    }
   }
 
   void ClearBufferStream() {
@@ -135,12 +145,9 @@ class PipeChannel : public PipeChannelBase {
     *reinterpret_cast<Msg*>(pbuff) = msg;
     size_t data_sz = has_body ? buff_size : _MsgSize;
 
-    try {
-      _WritePipe(pipe, data_sz, pbuff);
-    } catch (...) {
-      _Reconnect();
-      _WritePipe(pipe, data_sz, pbuff);
-    }
+    // Never replay a request: a write failure does not prove the peer did
+    // not already process a key, selection or commit.
+    _WritePipe(pipe, data_sz, pbuff);
     ClearBufferStream();
   }
 

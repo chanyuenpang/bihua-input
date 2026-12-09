@@ -222,11 +222,6 @@ BOOL WeaselTSF::_InitCompartment() {
   DWORD hr = _pKeyboardCompartmentSink->_Advise(
       (IUnknown*)_pThreadMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
 
-  _pConvertionCompartmentSink = new CCompartmentEventSink(callback);
-  if (!_pConvertionCompartmentSink)
-    return FALSE;
-  hr = _pConvertionCompartmentSink->_Advise(
-      (IUnknown*)_pThreadMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
   return SUCCEEDED(hr);
 }
 
@@ -266,13 +261,8 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
     }
   } else if (IsEqualGUID(guidCompartment,
                          GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
-    BOOL isOpen = _IsKeyboardOpen();
-    if (isOpen) {
-      weasel::ResponseParser parser(NULL, NULL, &_status, NULL,
-                                    &_cand->style());
-      bool ok = m_client.GetResponseData(std::ref(parser));
-      _UpdateLanguageBar(_status);
-    }
+    // External system projection is not a mode intent and must not consume
+    // a pending response or recursively publish another compartment value.
   }
   return S_OK;
 }

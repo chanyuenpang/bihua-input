@@ -5,12 +5,14 @@ local defaults = {letter={h='h',s='s',p='p',n='d',z='z',wildcard='t',separator='
                   keypad={h='KP_1',s='KP_2',p='KP_3',n='KP_4',z='KP_5',wildcard='KP_6',separator='KP_Decimal'}}
 local targets = {h='h',s='s',p='p',n='n',z='z',wildcard='KP_6',separator='KP_7'}
 function M.init(env)
+  env.keypad_navigation=nil
   env.bindings = {}
   env.physical_digits = {}
   local config=env.engine.schema.config
+  local runtime=require('bihua_runtime_settings').current(env.engine.context)
   for device,rows in pairs(defaults) do
     for action,fallback in pairs(rows) do
-      local name=config:get_string('bihua_keys/'..device..'/'..action) or fallback
+      local name=runtime and runtime[device][action] or config:get_string('bihua_keys/'..device..'/'..action) or fallback
       local scan,extended,vk=name:match('^win%-v1:(%x%x):([01]):(%x%x)$')
       if scan then
         scan=tonumber(scan,16);vk=tonumber(vk,16)
@@ -20,7 +22,7 @@ function M.init(env)
       elseif name~='' then env.bindings[KeyEvent(name).keycode]=targets[action] end
     end
   end
-  if (config:get_string('bihua_keys/letter_style') or 'standard')=='standard' then
+  if (runtime and runtime.letter_style or config:get_string('bihua_keys/letter_style') or 'standard')=='standard' then
     env.bindings[string.byte('n')]='n'
   end
   -- Number the remaining physical digits in keypad order. Configured strokes
@@ -30,6 +32,9 @@ function M.init(env)
   for code=0xffb1,0xffb9 do
     if not env.bindings[code] and not env.physical_digits[code] then index=index+1;env.free_digits[code]=index end
   end
+  env.runtime_keys_revision=runtime and runtime.revision
+  env.runtime_paging={}
+  for _,row in ipairs(runtime and runtime.paging or {}) do env.runtime_paging[KeyEvent(row[1]):repr()]=row[2] end
 end
 function M.func(key, env)
   if env.forwarding then return 2 end
@@ -72,7 +77,8 @@ function M.func(key, env)
     send=code==0xffaf and 'Up' or 'Down'
   elseif code==0xffab or code==0xffad then
     if not ctx:has_menu() then return 2 end
-    if env.engine.schema.config:get_bool('bihua_keys/page_keypad')==false then return 2 end
+    local runtime=require('bihua_runtime_settings').current(ctx)
+    if runtime and runtime.page_keypad==false or not runtime and env.engine.schema.config:get_bool('bihua_keys/page_keypad')==false then return 2 end
     send=code==0xffab and 'Page_Down' or 'Page_Up'
   elseif code==0xffb0 then
     if not ctx:has_menu() then return 1 end
@@ -143,5 +149,36 @@ function M.func(key,env)
     ctx:set_property("bihua_query_status", "ok")
   else ctx:set_property("bihua_query_status", reason or "query_too_wide") end
   return 1
+end
+local physical_runtime_func=M.func
+local owned_paging={}
+for _,name in ipairs({'minus','equal','bracketleft','bracketright','comma','period','Tab','Shift+Tab','ISO_Left_Tab','KP_Subtract','KP_Add'}) do
+  owned_paging[KeyEvent(name):repr()]=true
+end
+function M.func(key,env)
+  -- Both physical Enter keys belong to the application. Reject before symbol
+  -- selection and key_binder, including releases and application shortcuts.
+  if key.keycode==0xff0d or key.keycode==0xff8d then return 0 end
+  local runtime=require('bihua_runtime_settings')
+  local ctx=env.engine.context
+  local projection=runtime.current(ctx)
+  if projection and env.runtime_keys_revision~=projection.revision then M.init(env);env.select_held=false end
+  runtime.refresh(ctx)
+  if projection and not env.runtime_paging_forward and ctx:has_menu() and ctx:get_property('bihua_symbol_active')=='' then
+    local name=key:repr();local send=env.runtime_paging[name]
+    if send and not key:release() then
+      env.runtime_paging_forward=true
+      local ok,err=pcall(function()env.engine:process_key(KeyEvent(send))end)
+      env.runtime_paging_forward=false
+      if not ok then error(err) end
+      return 1
+    end
+    if owned_paging[name] and not send then return 0 end
+  end
+  if not env.forwarding then
+    local result=require('bihua_keypad_navigation').key(key,env)
+    if result then return result end
+  end
+  return physical_runtime_func(key,env)
 end
 return M

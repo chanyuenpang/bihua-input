@@ -62,6 +62,18 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
 
   hRes = _Module.Init(NULL, hInstance);
   ATLASSERT(SUCCEEDED(hRes));
+  if(wcsncmp(lpstrCmdLine,L"/bihua-settings-probe",21)==0){
+    int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+    int result=2;
+    if(args&&count==6)result=RimeWithWeaselHandler::VerifySettingsRuntime(args[2],args[3],args[4],args[5]);
+    if(args)LocalFree(args);return result;
+  }
+  if(wcsncmp(lpstrCmdLine,L"/bihua-association-probe",24)==0){
+    int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+    int result=2;
+    if(args&&count==5)result=RimeWithWeaselHandler::VerifyAssociationRuntime(args[2],args[3],args[4]);
+    if(args)LocalFree(args);return result;
+  }
 
   if (!wcscmp(L"/userdir", lpstrCmdLine)) {
     CreateDirectory(WeaselUserDataPath().c_str(), NULL);
@@ -100,8 +112,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   if (!wcscmp(L"/bihua-settings", lpstrCmdLine)) {
     weasel::Client client;
     if (!client.Connect()) return 2;
-    client.TrayCommand(ID_WEASELTRAY_BIHUA_SETTINGS);
-    return 0;
+    return client.TrayCommandResult(ID_WEASELTRAY_BIHUA_SETTINGS) ? 0 : 3;
   }
   if (!wcscmp(L"/bihua-engine-probe", lpstrCmdLine)) {
     weasel::Client client;

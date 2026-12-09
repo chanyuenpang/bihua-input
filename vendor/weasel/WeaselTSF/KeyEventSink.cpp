@@ -9,20 +9,21 @@ static weasel::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
 
-void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+bool WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
   // when _IsKeyboardDisabled don't eat the key,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
     *pfEaten = FALSE;
-    return;
+    return false;
   }
 
   // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
     *pfEaten = FALSE;
-    return;
+    return false;
   }
   _RefreshMouseFocus();
+  bool requestIssued=false;
   weasel::KeyEvent ke;
   GetKeyboardState(_lpbKeyState);
   KeyInfo physical_info(lParam);
@@ -31,6 +32,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
   if((GetKeyState(VK_LWIN)&0x8000)||(GetKeyState(VK_RWIN)&0x8000))ke.mask|=ibus::SUPER_MASK;
   if (!converted) {
     // Unknown VKs retain their physical identity even without a Rime name.
+    requestIssued=true;
     *pfEaten = m_client.ProcessPhysicalKeyEvent(static_cast<UINT>(wParam),lParam,ke);
   } else {
     // cheet key code when vertical auto reverse happened, swap up and down
@@ -40,8 +42,10 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
     }
-    if (!keyCountToSimulate)
+    if (!keyCountToSimulate){
+      requestIssued=true;
       *pfEaten = (BOOL)m_client.ProcessPhysicalKeyEvent(static_cast<UINT>(wParam),lParam,ke);
+    }
 
     if (ke.keycode == ibus::Caps_Lock) {
       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
@@ -66,6 +70,7 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
     prevfEaten = *pfEaten;
     prevKeyEvent = ke;
   }
+  return requestIssued;
 }
 
 STDAPI WeaselTSF::OnSetFocus(BOOL fForeground) {
@@ -106,8 +111,8 @@ STDAPI WeaselTSF::OnTestKeyDown(ITfContext* pContext,
     *pfEaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
+  const bool expectedResponse=_ProcessKeyEvent(wParam, lParam, pfEaten);
+  _UpdateComposition(pContext,expectedResponse);
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
   return S_OK;
@@ -130,8 +135,8 @@ STDAPI WeaselTSF::OnKeyDown(ITfContext* pContext,
     _fTestKeyDownPending = FALSE;
     *pfEaten = TRUE;
   } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    _UpdateComposition(pContext);
+    const bool expectedResponse=_ProcessKeyEvent(wParam, lParam, pfEaten);
+    _UpdateComposition(pContext,expectedResponse);
   }
   return S_OK;
 }
@@ -153,8 +158,8 @@ STDAPI WeaselTSF::OnTestKeyUp(ITfContext* pContext,
     *pfEaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
+  const bool expectedResponse=_ProcessKeyEvent(wParam, lParam, pfEaten);
+  _UpdateComposition(pContext,expectedResponse);
   if (*pfEaten)
     _fTestKeyUpPending = TRUE;
   return S_OK;
@@ -177,9 +182,8 @@ STDAPI WeaselTSF::OnKeyUp(ITfContext* pContext,
     _fTestKeyUpPending = FALSE;
     *pfEaten = TRUE;
   } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    if (!_async_edit)
-      _UpdateComposition(pContext);
+    const bool expectedResponse=_ProcessKeyEvent(wParam, lParam, pfEaten);
+    _UpdateComposition(pContext,expectedResponse);
   }
   return S_OK;
 }

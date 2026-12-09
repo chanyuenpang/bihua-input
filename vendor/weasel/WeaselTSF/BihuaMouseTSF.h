@@ -26,7 +26,8 @@ static LRESULT CALLBACK BihuaMouseTargetProc(HWND hwnd,UINT message,WPARAM wp,LP
   if(service&&message==RegisterWindowMessageW(L"Bihua.MouseAction.V1")){service->_WakeMouseAction();return 0;}
   if(service&&message==RegisterWindowMessageW(L"Bihua.MouseMode.V1")){service->_WakeMouseMode();return 0;}
   if(service&&message==WM_APP+82){service->_RefreshMouseFocus();return 0;}
-  if(service&&message==WM_TIMER&&wp==82&&service->MousePanelEnabled()){
+  if(service&&message==WM_APP+83)return service->ModeProbe();
+  if(service&&message==WM_TIMER&&wp==82){
     service->_RefreshMouseFocus();return 0;
   }
   return DefWindowProcW(hwnd,message,wp,lp);
@@ -105,14 +106,40 @@ HRESULT WeaselTSF::_ReadMouseSelection(com_ptr<ITfContext> context,TfEditCookie 
 }
 void WeaselTSF::_SyncMouseMode(){
   if(_mouseKeyboard.Caps((GetKeyState(VK_CAPITAL)&1)!=0))_mouseModeDirty=true;
-  if(_mouseModeDirty&&_mousePanelEnabled&&_mouseOwnActive&&
-     m_client.MouseKeyboardMode(static_cast<DWORD>(_mouseKeyboard.mode)))_mouseModeDirty=false;
+  if(_mouseModeDirty&&_mouseOwnActive&&
+     m_client.MouseKeyboardMode(static_cast<DWORD>(_mouseKeyboard.mode))){
+    if(!_mousePanelEnabled){_mouseModeDirty=false;return;}
+    if(m_client.SetAsciiMode(_mouseKeyboard.English())){
+      weasel::ResponseParser parser(nullptr,nullptr,&_status,nullptr,nullptr);
+      if(m_client.GetResponseData(std::ref(parser))){_UpdateLanguageBar(_status);_mouseModeDirty=false;}
+    }
+  }
 }
 void WeaselTSF::_WakeMouseMode(){
   if(!_mousePanelEnabled||!_mouseOwnActive||!m_client.TakeMouseModeToggle())return;
   _mouseKeyboard.Toggle((GetKeyState(VK_CAPITAL)&1)!=0);_mouseKeyboard.CancelGesture();_mouseModeDirty=true;_SyncMouseMode();
 }
 bool WeaselTSF::_RouteMouseKey(WPARAM key,LPARAM info,BOOL* eaten,int phase){
+  // Keyboard-only Shift uses an explicit desired state, never a replayable
+  // Rime toggle, and never writes the system conversion compartment.
+  if(!_mousePanelEnabled&&_mouseOwnActive){
+    bool shift_key=key==VK_SHIFT||key==VK_LSHIFT||key==VK_RSHIFT;
+    if(!shift_key){if(phase<2)_mouseKeyboard.OtherDown();}
+    else{
+      const bool chord=(GetKeyState(VK_CONTROL)&0x8000)||(GetKeyState(VK_MENU)&0x8000)||
+          (GetKeyState(VK_LWIN)&0x8000)||(GetKeyState(VK_RWIN)&0x8000);
+      uint32_t side=key==VK_SHIFT?(((info>>16)&255)==0x36?VK_RSHIFT:VK_LSHIFT):static_cast<uint32_t>(key);
+      if(phase<2&&!_mouseKeyboard.shift)_mouseKeyboard.mode=_status.ascii_mode?BihuaKeyboardRoute::EnglishLower:BihuaKeyboardRoute::Chinese;
+      if(_mouseKeyboard.Shift(side,phase<2,chord,(GetKeyState(VK_CAPITAL)&1)!=0)){
+        const bool desired=_mouseKeyboard.English();
+        if(_EnsureServerConnected()&&m_client.SetAsciiMode(desired)){
+          weasel::ResponseParser parser(nullptr,nullptr,&_status,nullptr,nullptr);
+          if(m_client.GetResponseData(std::ref(parser)))_UpdateLanguageBar(_status);
+        }
+      }
+      _fTestKeyDownPending=_fTestKeyUpPending=FALSE;*eaten=FALSE;return true;
+    }
+  }
   if(!_mousePanelEnabled||!_mouseOwnActive){_mouseKeyboard.Reset();return false;}
   const UINT raw_key=static_cast<UINT>(key);
   KeyInfo physical_info(info);
@@ -194,6 +221,7 @@ HRESULT WeaselTSF::_RunMouseAction(DWORD token,com_ptr<ITfContext> context,TfEdi
   weasel::ResponseParser parser(&commit,&projection,&_status,&config,&_cand->style());
   if(!m_client.GetResponseData(std::ref(parser))){m_client.FinishMouseAction(token);m_client.FocusOut();return E_FAIL;}
   _mousePanelEnabled=config.mouse_panel_enabled;
+  _serverCandidateUI=config.server_candidate_ui;
   _mouseSelectionEnabled=config.mouse_selection_enabled;
   if(!commit.empty()||(!_status.composing&&_pComposition)){
     result=range->SetText(ec,0,commit.c_str(),static_cast<LONG>(commit.size()));

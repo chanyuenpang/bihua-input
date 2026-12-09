@@ -73,7 +73,7 @@ def main():
         return worker(args)
     directory = ROOT / '.verification' / ('association-lock-' + uuid.uuid4().hex)
     (directory / 'lua').mkdir(parents=True)
-    for name in ('bihua_association_core.lua', 'bihua_association_store.lua', 'bihua_json.lua'):
+    for name in ('bihua_association_core.lua', 'bihua_association_store.lua', 'bihua_association_delta.lua', 'bihua_json.lua'):
         shutil.copy2(ROOT / 'rime/lua' / name, directory / 'lua')
     (directory / 'lock_probe.schema.yaml').write_text('''schema:
   schema_id: lock_probe

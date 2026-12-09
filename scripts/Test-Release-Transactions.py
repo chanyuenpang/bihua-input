@@ -16,7 +16,7 @@ spec=importlib.util.spec_from_file_location('installer',ROOT/'packaging/Install-
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_shortcut=False,legacy_role='local_research'):
-    home=base/'local/BihuaWeasel';app=home/'0.6.31';user=base/'roaming/Rime'
+    home=base/'local/BihuaWeasel';app=home/'0.6.43';user=base/'roaming/Rime'
     app.mkdir(parents=True);user.mkdir(parents=True)
     (app/'scripts').mkdir()
     for name in ['Settings-Panel.py','Manage-Personal.py','personal_data.py','personal_strokes.py','key_bindings.py','appearance.py']:
@@ -46,6 +46,7 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
     shortcuts=base/'roaming/Microsoft/Windows/Start Menu/Programs/笔画输入法'
     shortcuts.mkdir(parents=True)
     old_shortcut=shortcuts/'笔画设置.lnk';old_shortcut.write_bytes(b'previous owned shortcut')
+    helper_args=[]
     shortcut_count=0
     def powershell(script):
         nonlocal shortcut_count
@@ -68,9 +69,11 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
         return None
     def helper(mode,*args):
         calls.append(mode)
-        return {'own_enabled':False,'stock_enabled':True,'default_class':'{class}','default_profile':'{profile}'}
+        helper_args.append((mode,args))
+        return {'own_enabled':False,'stock_enabled':True,'default_class':'{class}','default_profile':'{profile}','owned_enable_mask':4}
     with patch.multiple(m,APP=app,HOME=home,RECEIPT=app/'user-install.json',verify=lambda:1,
-                         physical_install_directory=lambda:None,machine_profile=lambda:None,
+                         physical_install_directory=lambda:None,machine_profile=lambda:None,observe_handover=lambda:{'state':'observed'},
+                         language_list=lambda:[],install_language=lambda before=None:[],default_input_tip=lambda:'',
                          reg_read=read,reg_write=write,task_xml=lambda:task[0],
                          create_task=lambda enabled=True:task.__setitem__(0,'new task enabled' if enabled else 'new task disabled'),
                          stop_owned_server=lambda executable=None:commands.append([str(executable or previous_server),'/q']),
@@ -83,6 +86,8 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
             try:m.install();raise AssertionError('failure was swallowed')
             except RuntimeError as e:assert 'simulated' in str(e)
             assert global_file.read_bytes()==before and task[0]==old_task and not registry
+            assert ('--restore-owned',('4',)) in helper_args
+            assert calls.index('--restore-owned')<calls.index('--restore-user')
             for name,data in original.items():assert (user/name).read_bytes()==data,name
             assert old_shortcut.read_bytes()==b'previous owned shortcut'
             assert not list(shortcuts.glob('bihua-*.lnk'))
@@ -102,12 +107,13 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
             (user/'lua/bihua_matcher.lua').write_text('user changed runtime')
             assert m.uninstall()['result']=='PASS'
             assert (user/'lua/bihua_matcher.lua').read_text()=='user changed runtime'
-            assert global_file.read_bytes()==before and task[0]==old_task and not registry
-            for name,data in original.items():assert (user/name).read_bytes()==data,name
-            assert '--restore-user' in calls
-            assert old_shortcut.read_bytes()==b'previous owned shortcut'
+            assert json.loads(global_file.read_text())['status']=='uninstalled' and task[0]=='' and not registry
+            for name in ['bihua_personal_phrases.tsv','bihua_personal_strokes.tsv','bihua_personal_association_v1.jsonl','personal.json','custom.yaml']:
+                assert (user/name).read_bytes()==original[name],name
+            assert '--disable-owned' in calls
+            assert not old_shortcut.exists()
             assert not list(shortcuts.glob('bihua-*.lnk'))
-            if empty:assert not (user/'default.custom.yaml').exists()
+            assert (user/'default.custom.yaml').exists() # Uninstall never rewrites profile data.
 
 with tempfile.TemporaryDirectory(prefix='bihua-installer-test-',dir=ROOT/'.verification') as tmp:
     for name,preserve,fail in [('fresh',False,False),('upgrade',True,False),('rollback',True,True)]:
@@ -116,7 +122,40 @@ with tempfile.TemporaryDirectory(prefix='bihua-installer-test-',dir=ROOT/'.verif
     scenario(Path(tmp)/'no-task',empty=True,no_task=True)
     scenario(Path(tmp)/'shortcut-rollback',preserve=True,fail_shortcut=True)
     scenario(Path(tmp)/'old-public-profile',preserve=True,legacy_role='redistributable')
+    # A real Windows mapping reproduces EINVAL during an in-place shortcut
+    # update. Retiring the old name must preserve that reader and install new.
+    import ctypes as c
+    from ctypes import wintypes as w
+    kernel=c.WinDLL('kernel32',use_last_error=True)
+    kernel.CreateFileW.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,c.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+    kernel.CreateFileW.restype=w.HANDLE;kernel.CloseHandle.argtypes=[w.HANDLE]
+    shortcut=Path(tmp)/'locked.lnk';shortcut.write_bytes(b'previous shortcut')
+    kernel.CreateFileMappingW.argtypes=[w.HANDLE,c.c_void_p,w.DWORD,w.DWORD,w.DWORD,w.LPCWSTR]
+    kernel.CreateFileMappingW.restype=w.HANDLE
+    kernel.MapViewOfFile.argtypes=[w.HANDLE,w.DWORD,w.DWORD,w.DWORD,c.c_size_t]
+    kernel.MapViewOfFile.restype=c.c_void_p;kernel.UnmapViewOfFile.argtypes=[c.c_void_p]
+    handle=kernel.CreateFileW(str(shortcut),0x80000000,7,None,3,0,None)
+    assert handle!=w.HANDLE(-1).value,c.get_last_error()
+    mapping=kernel.CreateFileMappingW(handle,None,2,0,0,None)
+    view=kernel.MapViewOfFile(mapping,4,0,0,0);assert view,c.get_last_error()
+    try:
+        try:shortcut.write_bytes(b'in-place');raise AssertionError('fixture must reject in-place writes')
+        except OSError as error:assert error.errno==22,error
+        m.write_installed_file(shortcut,b'new shortcut')
+        assert shortcut.read_bytes()==b'new shortcut'
+        assert c.string_at(view,len(b'previous shortcut'))==b'previous shortcut'
+    finally:
+        kernel.UnmapViewOfFile(view);kernel.CloseHandle(mapping);kernel.CloseHandle(handle)
+    assert not list(Path(tmp).glob('bihua-*.lnk'))
+    original=shortcut.read_bytes();native_rename=os.rename
+    def fail_new_name(source,destination):
+        if Path(source).name.startswith('bihua-'):raise RuntimeError('simulated shortcut name failure')
+        return native_rename(source,destination)
+    with patch.object(m.os,'replace',side_effect=c.WinError(5)),patch.object(m.os,'rename',side_effect=fail_new_name):
+        try:m.write_installed_file(shortcut,b'never installed');raise AssertionError('failure swallowed')
+        except RuntimeError as error:assert 'simulated' in str(error)
+    assert shortcut.read_bytes()==original and not list(Path(tmp).glob('bihua-*.lnk'))
 result={'result':'PASS','fresh_install_transaction':True,'upgrade_unifies_provided_profile':True,'old_public_profile_migrated':True,'personal_files_and_custom_settings_preserved':True,
-        'deployment_failure_rollback':True,'shortcut_failure_rollback':True,'shortcut_upgrade_restored_on_uninstall':True,'uninstall_preserves_user_changes':True,'old_backend_quit_uses_owned_path':True,'windows_integration':'simulated'}
+        'deployment_failure_rollback':True,'shortcut_failure_rollback':True,'uninstall_does_not_resurrect_previous_release':True,'mapped_shortcut_replaced_safely':True,'uninstall_preserves_user_changes':True,'old_backend_quit_uses_owned_path':True,'windows_integration':'simulated'}
 (ROOT/'.verification/release-transaction-results.json').write_text(json.dumps(result,indent=2))
 print(json.dumps(result))

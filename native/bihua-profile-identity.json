@@ -1,6 +1,33 @@
 {
-  "clsid": "1D31BF35-F1B8-4352-980E-B337264D82FB",
-  "profile": "49504670-200C-4A58-9A4F-72B7DC6CFBA2",
-  "language_bar": "1E1C871A-9101-43AE-A0E4-482ECFE23B9C",
-  "display_attribute": "FB3CDB8C-0759-472F-B0DF-2A9F182A94BE"
+  "clsid": "E7917D61-9CF4-5902-B472-CC3A5CCC784D",
+  "profile": "E1358019-E9EB-5647-B639-1375247AE42A",
+  "language_bar": "C2B93493-2A2D-55A0-B4A2-F9594DFF6D6D",
+  "display_attribute": "663D3BE0-F2CF-5035-82A1-4DF025323940",
+  "version": "0.5.16",
+  "previous": {
+    "clsid": "A18CBB69-FC20-5732-9319-73F567E2E034",
+    "profile": "C9183C0E-2400-5025-95FC-8E29B9764C1F",
+    "language_bar": "B8F28F26-9EA0-5D84-BFE8-A4CBED700398",
+    "display_attribute": "F995CD0A-6CC6-5B16-BEB4-B3BFA50ED60D"
+  },
+  "ancestors": [
+    {
+      "clsid": "CD690A2E-153A-533F-81B1-784C5207D1C2",
+      "profile": "81A75536-607A-5AB3-A62D-3B3BDED0726B",
+      "language_bar": "6B5A1A95-435A-54C9-97DE-D4F666ECCC0B",
+      "display_attribute": "4CF809A2-7382-5335-B500-CD5266140BD4"
+    },
+    {
+      "clsid": "386CF5F8-2AC3-5FF5-84FD-AE4A321D8194",
+      "profile": "3D3AA6BB-FF5D-5BBD-AE30-99CE8A6A94EA",
+      "language_bar": "12423DB2-3521-5922-BECE-A51DA8C17F31",
+      "display_attribute": "7E60C987-6ADD-51CC-9250-F2648B7492D7"
+    },
+    {
+      "clsid": "1D31BF35-F1B8-4352-980E-B337264D82FB",
+      "profile": "49504670-200C-4A58-9A4F-72B7DC6CFBA2",
+      "language_bar": "1E1C871A-9101-43AE-A0E4-482ECFE23B9C",
+      "display_attribute": "FB3CDB8C-0759-472F-B0DF-2A9F182A94BE"
+    }
+  ]
 }

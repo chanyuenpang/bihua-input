@@ -95,6 +95,7 @@ STDAPI WeaselTSF::Activate(ITfThreadMgr* pThreadMgr, TfClientId tfClientId) {
 }
 
 STDAPI WeaselTSF::Deactivate() {
+  ++_editActivation;
   _mouseOwnActive=false;
   m_client.SetMouseProfileActive(false);
   m_client.RegisterMouseTarget(nullptr);
@@ -128,6 +129,7 @@ STDAPI WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
                              TfClientId tfClientId,
                              DWORD dwFlags) {
   com_ptr<ITfDocumentMgr> pDocMgrFocus;
+  ++_editActivation;
   _activateFlags = dwFlags;
   _mouseOwnActive=true;
 
@@ -223,7 +225,7 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
   }
 
   _mouseOwnActive=!!isActivated;
-  if(!isActivated)_mouseKeyboard.Reset();
+  if(!isActivated){++_editActivation;m_client.Disconnect();_mouseKeyboard.Reset();}
   _mouseModeDirty=true;
   m_client.SetMouseProfileActive(_mouseOwnActive);
   if (isActivated) {
@@ -240,13 +242,17 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
 }
 
 void WeaselTSF::_Reconnect() {
+  ++_editActivation;
+  _fTestKeyDownPending=_fTestKeyUpPending=FALSE;
   m_client.Disconnect();
-  m_client.Connect(NULL);
+  if(!m_client.Connect(NULL))return;
   m_client.StartSession();
   weasel::Config config;
   weasel::ResponseParser parser(NULL, NULL, &_status, &config, &_cand->style());
   bool ok = m_client.GetResponseData(std::ref(parser));
+  if(!ok||!config.server_candidate_ui){m_client.Disconnect();_nextServerRetry=GetTickCount64()+1000;return;}
   _mousePanelEnabled=config.mouse_panel_enabled;
+  _serverCandidateUI=config.server_candidate_ui;
   _mouseSelectionEnabled=config.mouse_selection_enabled;
   m_client.RegisterMouseTarget(_mouseWindow);
   m_client.SetMouseProfileActive(_mouseOwnActive);
@@ -259,37 +265,21 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
-static unsigned int retry = 0;
-
 bool WeaselTSF::_EnsureServerConnected() {
-  if (!m_client.Echo()) {
-    _Reconnect();
-    retry++;
-    if (retry >= 6) {
-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS) {
-        std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
-          wchar_t system[32768]{};
-          GetSystemDirectoryW(system, 32768);
-          const std::wstring scheduler = std::wstring(system) + L"\\schtasks.exe";
-          ShellExecuteW(NULL, L"open", scheduler.c_str(),
-                        L"/Run /TN \"BihuaInputMethod\"", NULL, SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
-        });
-        th.detach();
-      }
-      if (hMutex) {
-        CloseHandle(hMutex);
-      }
-      retry = 0;
-    }
-    return (m_client.Echo() != 0);
-  } else {
-    return true;
+  if(GetTickCount64()<_nextServerRetry)return false;
+  if(m_client.Echo())return true;
+  _Reconnect(); // COM and client state remain on this TSF owner thread.
+  if(m_client.Echo())return true;
+  const auto now=GetTickCount64();_nextServerRetry=now+1000;
+  if(now>=_nextServerLaunch){
+    _nextServerLaunch=now+5000;
+    std::thread([](){
+      wchar_t system[32768]{};GetSystemDirectoryW(system,32768);
+      const std::wstring scheduler=std::wstring(system)+L"\\schtasks.exe";
+      ShellExecuteW(NULL,L"open",scheduler.c_str(),L"/Run /TN \"BihuaInputMethod\"",NULL,SW_HIDE);
+    }).detach();
   }
+  return false;
 }
 
 #include "BihuaMouseTSF.h"
