@@ -73,6 +73,21 @@ def main():
     service.apply(service.preview(disabled)['preview_id'])
     assert service.state()['settings']==disabled
     service.apply(service.preview(settings)['preview_id'])
+    assert service.state()['settings']==settings
+    hidden=dict(settings,panel_start_hidden=True)
+    service.apply(service.preview(hidden)['preview_id'])
+    assert service.state()['settings']==hidden
+    assert panel.decode(panel.read(service.paths[1]))['patch']['bihua_mouse/start_hidden'] is True
+    missing=dict(settings)
+    missing.pop('panel_start_hidden')
+    try:
+        service.preview(missing)
+        raise AssertionError('Missing settings field accepted')
+    except ValueError:
+        pass
+    service.apply(service.preview(settings)['preview_id'])
+    assert service.state()['settings']==settings
+    assert panel.decode(panel.read(service.paths[1]))['patch']['bihua_mouse/start_hidden'] is False
     invalid=dict(settings)
     invalid['letter_style']='custom'
     invalid['letter_keys']=dict(settings['letter_keys'],h='s')
@@ -157,7 +172,7 @@ def main():
         server.shutdown()
         server.server_close()
     report = {'result': 'PASS', 'preview_does_not_write': True, 'unknown_patch_and_comments_preserved': True,
-              'apply_and_readback': True, 'failed_deploy_rolls_back': True, 'stale_preview_rejected': True,
+              'apply_and_readback': True, 'startup_hidden_toggle_readback': True, 'failed_deploy_rolls_back': True, 'stale_preview_rejected': True,
               'duplicate_yaml_rejected': True, 'numeric_word_add_export_delete': True,
               'invalid_import_preserves_entire_dictionary': True, 'token_origin_paths_isolated': True,
               'sandbox': str(directory)}

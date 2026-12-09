@@ -264,6 +264,9 @@ DWORD RimeWithWeaselHandler::MouseCommand(WEASEL_IPC_COMMAND command,DWORD value
   if(command==WEASEL_IPC_MOUSE_PROFILE){
     auto item=m_mouse_profiles.find(session);
     if(item==m_mouse_profiles.end())return 0;
+    // Sessions register as active when their client connects. A profile that
+    // is activated again is the user switching back to this input method.
+    if(value&&!item->second.active)m_mouse_visibility.Activated(*m_mouse_panel);
     item->second.active=!!value;
     if(!value){m_mouse_state.Blur(session);m_mouse_exposure={};}
     _UpdateMouse(0);return 1;

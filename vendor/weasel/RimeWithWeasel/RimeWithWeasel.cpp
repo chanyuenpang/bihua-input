@@ -207,6 +207,9 @@ void RimeWithWeaselHandler::Initialize() {
     rime_api->config_get_bool(&config,"bihua_mouse/copy_stroke",&copy);
     rime_api->config_get_bool(&config,"bihua_mouse/selection_stroke",&selected);
     m_mouse_copy=!!copy;m_mouse_selection=!!selected;
+    Bool start_hidden=false;
+    rime_api->config_get_bool(&config,"bihua_mouse/start_hidden",&start_hidden);
+    m_mouse_visibility.Load(*m_mouse_panel,!!start_hidden);
     RimeConfig key_config={NULL};
     BihuaPersonalKeyMap keys;
     if(rime_api->schema_open("bihua_mvp",&key_config)){

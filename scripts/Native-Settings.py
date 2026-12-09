@@ -346,9 +346,10 @@ class Window:
         self.checkbox('stroke_info','长按候选显示笔画',150,'mouse',246,600)
         self.checkbox('copy_stroke','复制单字时显示自定义笔顺入口',200,'mouse',246,600)
         self.checkbox('selection_stroke','选中单字时显示入口（支持 TSF 的文本控件）',250,'mouse',246,650)
-        self.label('Shift 切换中英文；英文状态下 Caps Lock 切换 a / A。',246,322,650,page='mouse')
-        self.label('Enter 使用软件原有功能；失去输入焦点时保留极简栏。',246,364,650,page='mouse')
-        self.label('更新输入法后，已打开的软件需重新打开后生效。',246,448,650,page='mouse')
+        self.checkbox('panel_start_hidden','开机启动时默认隐藏，切换到本输入法时显示',300,'mouse',246,600)
+        self.label('Shift 切换中英文；英文状态下 Caps Lock 切换 a / A。',246,372,650,page='mouse')
+        self.label('Enter 使用软件原有功能；失去输入焦点时保留极简栏。',246,414,650,page='mouse')
+        self.label('更新输入法后，已打开的软件需重新打开后生效。',246,498,650,page='mouse')
         self.label('点击键帽修改按键',635,78,280,page='keys')
         self.label('笔画 / 功能',238,124,140,page='keys')
         for device,x,title,presets in [('letter',385,'字母键',LETTER),('keypad',660,'数字小键盘',KEYPAD)]:
