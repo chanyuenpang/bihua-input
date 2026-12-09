@@ -493,8 +493,10 @@ class BihuaMousePanel {
       {
         std::lock_guard<std::mutex> lock(self->mutex);
         self->Layout();
-        show = self->enabled && self->profileVisible && !self->suppressed &&
-            (!self->transient||(self->targetVisible&&(!self->ctx.preedit.str.empty()||!self->candidates.empty())));
+        // The keyboard candidate bar only appears while typing in this input
+        // method, so the startup hiding applies to the resident panel alone.
+        show = self->enabled && self->profileVisible &&
+            (self->transient?(self->targetVisible&&(!self->ctx.preedit.str.empty()||!self->candidates.empty())):!self->suppressed);
         cancel=!show||(self->gesture!=PointerGesture::Idle&&self->pressed_revision!=self->revision);
         caption += self->ctx.preedit.str + L"\n";
         if(self->recorder.view!=BihuaPersonalRecorder::Normal){
