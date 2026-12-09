@@ -74,12 +74,15 @@ def main():
     assert service.state()['settings']==disabled
     service.apply(service.preview(settings)['preview_id'])
     assert service.state()['settings']==settings
-    hidden=dict(settings,panel_start_hidden=True)
-    service.apply(service.preview(hidden)['preview_id'])
-    assert service.state()['settings']==hidden
-    assert panel.decode(panel.read(service.paths[1]))['patch']['bihua_mouse/start_hidden'] is True
+    # The resident panel hides while this input method is out of use unless the
+    # user turns that off, so the option is on before anything was saved.
+    assert settings['panel_auto_hide'] is True
+    shown=dict(settings,panel_auto_hide=False)
+    service.apply(service.preview(shown)['preview_id'])
+    assert service.state()['settings']==shown
+    assert panel.decode(panel.read(service.paths[1]))['patch'][panel.AUTO_HIDE] is False
     missing=dict(settings)
-    missing.pop('panel_start_hidden')
+    missing.pop('panel_auto_hide')
     try:
         service.preview(missing)
         raise AssertionError('Missing settings field accepted')
@@ -87,7 +90,20 @@ def main():
         pass
     service.apply(service.preview(settings)['preview_id'])
     assert service.state()['settings']==settings
-    assert panel.decode(panel.read(service.paths[1]))['patch']['bihua_mouse/start_hidden'] is False
+    assert panel.decode(panel.read(service.paths[1]))['patch'][panel.AUTO_HIDE] is True
+    # A value saved under the earlier name of the option keeps its meaning; the
+    # next save moves it to the current name, also when nothing else changed.
+    style=service.paths[1]
+    style.write_bytes(panel.patch_text(panel.read(style),{panel.AUTO_HIDE:panel.REMOVE,panel.START_HIDDEN:False}).encode('utf-8'))
+    assert service.state()['settings']['panel_auto_hide'] is False
+    moved=dict(settings,panel_auto_hide=False)
+    assert service.preview(moved)['changed_fields']==['panel_auto_hide']
+    service.apply(service.preview(moved)['preview_id'])
+    patch=panel.decode(panel.read(style))['patch']
+    assert patch[panel.AUTO_HIDE] is False and panel.START_HIDDEN not in patch
+    assert 'bihua_mouse/start_hidden' not in panel.read(service.directory/'build/weasel.yaml')
+    service.apply(service.preview(settings)['preview_id'])
+    assert service.state()['settings']==settings
     invalid=dict(settings)
     invalid['letter_style']='custom'
     invalid['letter_keys']=dict(settings['letter_keys'],h='s')
@@ -173,7 +189,7 @@ def main():
         server.shutdown()
         server.server_close()
     report = {'result': 'PASS', 'preview_does_not_write': True, 'unknown_patch_and_comments_preserved': True,
-              'apply_and_readback': True, 'startup_hidden_toggle_readback': True, 'failed_deploy_rolls_back': True, 'stale_preview_rejected': True,
+              'apply_and_readback': True, 'auto_hide_option_on_by_default_and_readback': True, 'earlier_option_name_moved_on_save': True, 'failed_deploy_rolls_back': True, 'stale_preview_rejected': True,
               'duplicate_yaml_rejected': True, 'numeric_word_add_export_delete': True,
               'invalid_import_preserves_entire_dictionary': True, 'token_origin_paths_isolated': True,
               'sandbox': str(directory)}

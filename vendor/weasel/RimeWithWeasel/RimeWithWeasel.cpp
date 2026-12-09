@@ -203,10 +203,11 @@ void RimeWithWeaselHandler::Initialize() {
     rime_api->config_get_bool(&config,"bihua_mouse/copy_stroke",&copy);
     rime_api->config_get_bool(&config,"bihua_mouse/selection_stroke",&selected);
     m_mouse_copy=!!copy;m_mouse_selection=!!selected;
-    Bool start_hidden=false;
-    rime_api->config_get_bool(&config,"bihua_mouse/start_hidden",&start_hidden);
+    // The panel hides while this input method is out of use unless the user turns that off.
+    Bool auto_hide=1;
+    rime_api->config_get_bool(&config,"bihua_mouse/auto_hide",&auto_hide);
     // The isolated probe modes run without a panel.
-    if(m_mouse_panel)m_mouse_visibility.Load(*m_mouse_panel,!!start_hidden);
+    if(m_mouse_panel)m_mouse_visibility.Load(*m_mouse_panel,!!auto_hide);
     RimeConfig key_config={NULL};
     BihuaPersonalKeyMap keys;
     if(rime_api->schema_open("bihua_mvp",&key_config)){
@@ -481,7 +482,7 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
     if(target!=m_mouse_targets.end()){
       DWORD pid=0,front=0;GetWindowThreadProcessId(target->second,&pid);GetWindowThreadProcessId(GetForegroundWindow(),&front);
       if(pid&&pid==front&&m_mouse_state.session!=ipc_id)m_mouse_state.Focus(ipc_id);
-      // The frontend reports a focused text field only from the foreground and while its profile is active: a window that remembers this input method is in use, which reveals a panel hidden at startup.
+      // The frontend reports a focused text field only from the foreground and while its profile is active: a window that remembers this input method is in use, which reveals a hidden panel.
       auto profile=m_mouse_profiles.find(ipc_id);
       if(pid&&pid==front&&m_mouse_panel&&profile!=m_mouse_profiles.end()&&profile->second.active)m_mouse_visibility.Activated(*m_mouse_panel);
     }

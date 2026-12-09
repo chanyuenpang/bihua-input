@@ -135,7 +135,11 @@ def patch_text(text, updates):
     return result
 
 
-BOOLS = ['page_minus', 'page_brackets', 'page_comma', 'page_tab', 'page_keypad', 'keypad_center_start', 'association', 'horizontal', 'mouse_input', 'panel_start_hidden', 'stroke_info', 'arrow_navigation', 'copy_stroke', 'selection_stroke']
+BOOLS = ['page_minus', 'page_brackets', 'page_comma', 'page_tab', 'page_keypad', 'keypad_center_start', 'association', 'horizontal', 'mouse_input', 'panel_auto_hide', 'stroke_info', 'arrow_navigation', 'copy_stroke', 'selection_stroke']
+# The resident mouse panel hides while this input method is out of use. The
+# option is on unless the user turns it off; bihua_mouse/start_hidden was its
+# earlier name, and a value saved under that name keeps its meaning.
+AUTO_HIDE, START_HIDDEN = 'bihua_mouse/auto_hide', 'bihua_mouse/start_hidden'
 GROUPS = {'page_minus': [('minus', 'Page_Up'), ('equal', 'Page_Down')],
           'page_brackets': [('bracketleft', 'Page_Up'), ('bracketright', 'Page_Down')],
           'page_comma': [('comma', 'Page_Up'), ('period', 'Page_Down')],
@@ -164,13 +168,20 @@ class Settings:
         style_patch = decode(read(self.paths[1])).get('patch', {})
         def value(path, default=None):
             return custom.get(path, get(compiled, path, default))
+        def auto_hide():
+            # The user's own value first, under the current or the earlier
+            # name of the option, then the compiled one.
+            for source in (style_patch, style):
+                for key in (AUTO_HIDE, START_HIDDEN):
+                    if key in source: return bool(source[key])
+            return True
         bindings = value('key_binder/bindings', [])
         settings = {'association': bool(value('bihua_matcher/personal_association', False)),
                     'prediction_pages': value('bihua_association/pages', 5),
                     'font_size': style_patch.get('style/font_point', get(style, 'style/font_point', 18)),
                     'horizontal': bool(style_patch.get('style/horizontal', get(style, 'style/horizontal', False))),
                     'mouse_input': bool(style_patch.get('bihua_mouse/enabled', get(style, 'bihua_mouse/enabled', False))),
-                    'panel_start_hidden': bool(style_patch.get('bihua_mouse/start_hidden', get(style, 'bihua_mouse/start_hidden', False))),
+                    'panel_auto_hide': auto_hide(),
                     'stroke_info': bool(style_patch.get('bihua_mouse/stroke_info', get(style, 'bihua_mouse/stroke_info', True))),
                     'copy_stroke': bool(style_patch.get('bihua_mouse/copy_stroke', get(style, 'bihua_mouse/copy_stroke', True))),
                     'selection_stroke': bool(style_patch.get('bihua_mouse/selection_stroke', get(style, 'bihua_mouse/selection_stroke', False))),
@@ -208,7 +219,8 @@ class Settings:
         current_state=self.state()
         style_updates=appearance.updates(settings,current_state['appearance']['schemes'])
         style_updates['bihua_mouse/enabled']=settings['mouse_input']
-        style_updates['bihua_mouse/start_hidden']=settings['panel_start_hidden']
+        style_updates[AUTO_HIDE]=settings['panel_auto_hide']
+        style_updates[START_HIDDEN]=REMOVE
         style_updates['bihua_mouse/stroke_info']=settings['stroke_info']
         style_updates['bihua_mouse/copy_stroke']=settings['copy_stroke']
         style_updates['bihua_mouse/selection_stroke']=settings['selection_stroke']
@@ -241,6 +253,8 @@ class Settings:
         changed = [patch_text(existing[0], updates), patch_text(existing[1], {key:value for key,value in style_updates.items() if style_patch.get(key,REMOVE)!=value})]
         identity = secrets.token_urlsafe(20)
         changed_fields=sorted(key for key,value in settings.items() if current_state['settings'].get(key)!=value)
+        # A save also moves a value kept under the earlier name of the option to its current name.
+        if START_HIDDEN in style_patch:changed_fields=sorted(set(changed_fields)|{'panel_auto_hide'})
         self.previews[identity] = (time.monotonic(), existing, changed, updates,style_updates,changed_fields)
         self.previews = {key: item for key, item in self.previews.items() if time.monotonic() - item[0] < 600}
         diff = ''.join(''.join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), fromfile=path.name, tofile=path.name)) for path, old, new in zip(self.paths, existing, changed))
@@ -297,6 +311,9 @@ class Settings:
                         raise RuntimeError('确认键未加载：' + key)
                 compiled_style = decode(read(self.directory / 'build/weasel.yaml'))
                 for key,expected in style_updates.items():
+                    if expected is REMOVE:
+                        if get(compiled_style,key) is not None:raise RuntimeError('候选栏外观未加载：'+key)
+                        continue
                     actual=get(compiled_style,key)
                     if key in ('style/color_scheme','style/color_scheme_dark'):actual=str(actual)
                     if actual != expected:

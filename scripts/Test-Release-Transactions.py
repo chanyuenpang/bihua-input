@@ -15,7 +15,7 @@ sys.path.insert(0,str(ROOT/'scripts'))
 spec=importlib.util.spec_from_file_location('installer',ROOT/'packaging/Install-Release.py')
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
-def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_shortcut=False,legacy_role='local_research'):
+def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_shortcut=False,legacy_role='local_research',old_option=None):
     home=base/'local/BihuaWeasel';app=home/'0.6.48';user=base/'roaming/Rime'
     app.mkdir(parents=True);user.mkdir(parents=True)
     (app/'scripts').mkdir()
@@ -34,6 +34,9 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
               'bihua_mvp.custom.yaml':b'patch:\n  bihua_keys/letter_style: custom\n',
               'default.custom.yaml':b'patch:\n  menu/page_size: 5\n  schema_list: [{schema: old}]\n'}
     if empty:original.pop('default.custom.yaml')
+    if old_option is not None:
+        # The option that hides the panel was saved under its earlier name.
+        original['weasel.custom.yaml']=('patch:\n  style/font_point: 20\n  bihua_mouse/start_hidden: '+('true' if old_option else 'false')+'\n').encode()
     if preserve:original.update({'bihua_local.manifest.json':json.dumps({'source_role':legacy_role,'generated_files':{'bihua_local.dict.yaml':hashlib.sha256(local_codes).hexdigest()}}).encode(),
                                  'bihua_local.dict.yaml':local_codes,'lua/bihua_local_data.lua':b'local data'})
     for name,data in original.items():
@@ -97,6 +100,13 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
             assert '一\t1\n' in projection.read_text(encoding='utf-8')
             assert hashlib.sha256(projection.read_bytes()).hexdigest()==projection.with_suffix('.sha256').read_text()
             assert commands[0]==[str(previous_server),'/q'],'Shutdown must identify the actual owned process, even when the task is stale or missing'
+            style=user/'weasel.custom.yaml'
+            if old_option is None:
+                assert style.read_bytes()==b'patch: {}\n','Nothing to move: the style file is left as installed'
+            else:
+                text=style.read_text()
+                assert 'style/font_point: 20' in text and 'bihua_mouse/start_hidden' not in text,text
+                assert 'bihua_mouse/auto_hide: '+('true' if old_option else 'false') in text,text
             if not empty:assert 'menu/page_size: 5' in (user/'default.custom.yaml').read_text()
             assert m.install()['already_installed']
             assert (user/'bihua_local.dict.yaml').read_bytes()==new_codes.encode()
@@ -122,6 +132,9 @@ with tempfile.TemporaryDirectory(prefix='bihua-installer-test-',dir=ROOT/'.verif
     scenario(Path(tmp)/'no-task',empty=True,no_task=True)
     scenario(Path(tmp)/'shortcut-rollback',preserve=True,fail_shortcut=True)
     scenario(Path(tmp)/'old-public-profile',preserve=True,legacy_role='redistributable')
+    scenario(Path(tmp)/'earlier-option-on',old_option=True)
+    scenario(Path(tmp)/'earlier-option-off',old_option=False)
+    scenario(Path(tmp)/'earlier-option-rollback',old_option=True,fail=True)
     # A real Windows mapping reproduces EINVAL during an in-place shortcut
     # update. Retiring the old name must preserve that reader and install new.
     import ctypes as c
@@ -156,6 +169,6 @@ with tempfile.TemporaryDirectory(prefix='bihua-installer-test-',dir=ROOT/'.verif
         except RuntimeError as error:assert 'simulated' in str(error)
     assert shortcut.read_bytes()==original and not list(Path(tmp).glob('bihua-*.lnk'))
 result={'result':'PASS','fresh_install_transaction':True,'upgrade_unifies_provided_profile':True,'old_public_profile_migrated':True,'personal_files_and_custom_settings_preserved':True,
-        'deployment_failure_rollback':True,'shortcut_failure_rollback':True,'uninstall_does_not_resurrect_previous_release':True,'mapped_shortcut_replaced_safely':True,'uninstall_preserves_user_changes':True,'old_backend_quit_uses_owned_path':True,'windows_integration':'simulated'}
+        'deployment_failure_rollback':True,'shortcut_failure_rollback':True,'uninstall_does_not_resurrect_previous_release':True,'mapped_shortcut_replaced_safely':True,'uninstall_preserves_user_changes':True,'old_backend_quit_uses_owned_path':True,'earlier_option_name_moved':True,'windows_integration':'simulated'}
 (ROOT/'.verification/release-transaction-results.json').write_text(json.dumps(result,indent=2))
 print(json.dumps(result))

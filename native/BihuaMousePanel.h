@@ -167,9 +167,9 @@ class BihuaMousePanel {
     }
     if (window) PostMessageW(window, WM_APP + 42, 0, 0);
   }
-  // A panel hidden at startup stays off screen until this input method is
-  // activated in the foreground. Target and profile states keep updating so
-  // the reveal shows the current projection.
+  // A hidden panel stays off screen until this input method is activated in
+  // the foreground or the option is turned off. Target and profile states
+  // keep updating so the reveal shows the current projection.
   void SetSuppressed(bool value) {
     {
       std::lock_guard<std::mutex> lock(mutex);
@@ -494,7 +494,7 @@ class BihuaMousePanel {
         std::lock_guard<std::mutex> lock(self->mutex);
         self->Layout();
         // The keyboard candidate bar only appears while typing in this input
-        // method, so the startup hiding applies to the resident panel alone.
+        // method, so the automatic hiding applies to the resident panel alone.
         show = self->enabled && self->profileVisible &&
             (self->transient?(self->targetVisible&&(!self->ctx.preedit.str.empty()||!self->candidates.empty())):!self->suppressed);
         cancel=!show||(self->gesture!=PointerGesture::Idle&&self->pressed_revision!=self->revision);
@@ -1165,36 +1165,30 @@ class BihuaMousePanel {
   }
 };
 
-// Visibility of the mouse panel after a startup. bihua_mouse/start_hidden
-// keeps the panel off screen at every startup of the backend until this input
-// method is activated: the user switches to it, or a window that remembers it
-// gets a focused text field. From then on the panel follows the input method as
-// before. The owner serializes all calls.
+// Visibility of the mouse panel. bihua_mouse/auto_hide keeps the panel off
+// screen while this input method is out of use: from every start of the
+// backend until it is activated in the foreground, that is until the user
+// switches to it or a window that remembers it gets a focused text field. From
+// then on the panel follows the input method as before. Without the option the
+// panel is shown as it always was. The owner serializes all calls.
 class BihuaMouseVisibility {
  public:
-  // Applies the option each time it is read. Only the first reading in a
-  // process is a startup; later ones keep the current panel, so saving
-  // settings does not hide it again.
-  void Load(BihuaMousePanel& panel, bool start_hidden) {
-    bool startup = boot_pending_;
-    boot_pending_ = false;
-    start_hidden_ = start_hidden;
-    if (!start_hidden) {
-      // Without the option the panel follows this input method as before.
-      panel.SetSuppressed(false);
-    } else if (startup) {
-      panel.SetSuppressed(true);
-    }
+  // Applies the option each time it is read. The backend starts with the
+  // input method not yet activated, so the option hides the panel there.
+  void Load(BihuaMousePanel& panel, bool auto_hide) {
+    auto_hide_ = auto_hide;
+    panel.SetSuppressed(auto_hide_ && !activated_);
   }
   // This input method is activated in the foreground: a loaded profile is
   // activated again, or a window that remembers it gets a focused text field.
-  // It reveals a panel that started hidden. The frontend reports both while
-  // its window is in the foreground, so no key or window is watched here.
+  // It reveals a hidden panel. The frontend reports both while its window is
+  // in the foreground, so no key or window is watched here.
   void Activated(BihuaMousePanel& panel) {
-    if (start_hidden_) panel.SetSuppressed(false);
+    activated_ = true;
+    if (auto_hide_) panel.SetSuppressed(false);
   }
 
  private:
-  bool start_hidden_ = false;
-  bool boot_pending_ = true;
+  bool auto_hide_ = false;
+  bool activated_ = false;
 };

@@ -131,6 +131,7 @@ class Window:
         self.service=service;self.state=service.state();self.controls={};self.groups={};self.handlers={};self.options={}
         self.next_id=100;self.busy=False;self.dirty=False;self.result=None;self.smoke=smoke;self.icon_actions={}
         self.key_values={};self.key_styles={};self.capture_name=None;self.hook=None;self.button_info={};self.positions={};self.page='keys';self.preview_dark=False;self.appearance_font='Microsoft YaHei'
+        self.panel_auto_hide_shown=False
         self.dpi=u.GetDpiForSystem();self.scale=fit_scale(self.dpi,work_area());self.font_roles={}
         self.brushes={name:g.CreateSolidBrush(color) for name,color in COLORS.items()}
         self.instance=k.GetModuleHandleW(None)
@@ -350,11 +351,13 @@ class Window:
         self.label('键盘与按键',246,32,height=38,page='keys')
         self.label('鼠标面板',246,32,height=38,page='mouse')
         self.checkbox('mouse_input','开启常驻鼠标面板',100,'mouse',246,600)
-        self.checkbox('stroke_info','长按候选显示笔画',150,'mouse',246,600)
-        self.checkbox('copy_stroke','复制单字时显示自定义笔顺入口',200,'mouse',246,600)
-        self.checkbox('selection_stroke','选中单字时显示入口（支持 TSF 的文本控件）',250,'mouse',246,650)
-        self.checkbox('panel_start_hidden','开机启动时默认隐藏，切换到本输入法时显示',300,'mouse',246,600)
+        self.checkbox('panel_auto_hide','不打字时自动隐藏鼠标面板',150,'mouse',246,600)
+        self.checkbox('stroke_info','长按候选显示笔画',200,'mouse',246,600)
+        self.checkbox('copy_stroke','复制单字时显示自定义笔顺入口',250,'mouse',246,600)
+        self.checkbox('selection_stroke','选中单字时显示入口（支持 TSF 的文本控件）',300,'mouse',246,650)
         self.label('Shift 切换中英文；英文状态下 Caps Lock 切换 a / A。',246,372,650,page='mouse')
+        # Shown only together with the hiding option, see panel_options.
+        self.auto_hide_hint=self.label('自动隐藏时，切到本输入法或点进可输入的位置，面板出现。',246,456,650,page='mouse')
         self.label('Enter 使用软件原有功能；失去输入焦点时保留极简栏。',246,414,650,page='mouse')
         self.label('更新输入法后，已打开的软件需重新打开后生效。',246,498,650,page='mouse')
         self.label('点击键帽修改按键',635,78,280,page='keys')
@@ -471,6 +474,7 @@ class Window:
             self.send(self.controls[name],0x14b)
             for _,label in self.options[name]:self.send_text(self.controls[name],0x143,label)
         for name in panel.BOOLS: self.send(self.controls[name],0xf1,1 if s[name] else 0)
+        self.panel_options()
         for name in ('prediction_pages','font_size','letter_style','keypad_style',*appearance.FIELDS): self.set_value(name,s[name])
         for device in ('letter','keypad'):
             for action in ACTIONS: self.set_value(device+'_'+action,s[device+'_keys'][action])
@@ -553,7 +557,25 @@ class Window:
             g.DeleteObject(font);g.DeleteObject(pen)
             for brush in brushes.values():g.DeleteObject(brush)
 
+    def panel_options(self):
+        # The hiding option belongs to the resident panel: it sits right below
+        # the panel switch and is shown only while that switch is on.
+        on=bool(self.send(self.controls['mouse_input'],0xf0))
+        y=150
+        for name in ('panel_auto_hide','stroke_info','copy_stroke','selection_stroke'):
+            handle=self.controls[name]
+            if name!='panel_auto_hide' or on:
+                x,_,width,height=self.positions[handle]
+                self.positions[handle]=(x,y,width,height)
+                u.MoveWindow(handle,round(x*self.scale),round(y*self.scale),round(width*self.scale),round(height*self.scale),True)
+                y+=50
+        self.panel_auto_hide_shown=on
+        if self.page=='mouse':
+            u.ShowWindow(self.controls['panel_auto_hide'],5 if on else 0)
+            u.ShowWindow(self.auto_hide_hint,5 if on else 0)
+
     def changed(self,name):
+        if name=='mouse_input':self.panel_options()
         for device,presets in [('letter',LETTER),('keypad',KEYPAD)]:
             if name==device+'_style' and self.value(name)!='custom':
                 style=self.value(name);proposed=self.values()
@@ -573,6 +595,9 @@ class Window:
         for handle in self.button_info: u.InvalidateRect(handle,None,True)
         for key,handles in self.groups.items():
             for handle in handles: u.ShowWindow(handle,5 if key==page else 0)
+        if page=='mouse':
+            u.ShowWindow(self.controls['panel_auto_hide'],5 if self.panel_auto_hide_shown else 0)
+            u.ShowWindow(self.auto_hide_hint,5 if self.panel_auto_hide_shown else 0)
         u.ShowWindow(self.controls['save'],0 if page=='strokes' else 5)
 
     def save(self):
@@ -744,13 +769,23 @@ class Window:
                 assert not self.values()['stroke_info'] and not self.values()['arrow_navigation']
                 self.service.preview(self.values())
                 self.load();self.show('mouse')
-                self.snapshot(self.smoke.with_name(self.smoke.stem+'-mouse.png'))
+                # The hiding option sits below the panel switch and is shown only while the panel is on.
+                auto_hide=self.controls['panel_auto_hide']
+                for panel_on in (True,False):
+                    self.send(self.controls['mouse_input'],0xf1,1 if panel_on else 0);self.changed('mouse_input')
+                    assert bool(u.IsWindowVisible(auto_hide))==panel_on and bool(u.IsWindowVisible(self.auto_hide_hint))==panel_on and self.values()['panel_auto_hide']==initial['panel_auto_hide'],'the hidden option kept its value'
+                    rows=[name for name in ('mouse_input','panel_auto_hide','stroke_info','copy_stroke','selection_stroke') if name!='panel_auto_hide' or panel_on]
+                    tops=[self.positions[self.controls[name]][1] for name in rows]
+                    assert tops[1]==150 and all(b-a==50 for a,b in zip(tops,tops[1:])),(panel_on,tops)
+                    self.snapshot(self.smoke.with_name(self.smoke.stem+('-mouse.png' if panel_on else '-mouse-panel-off.png')))
+                self.send(self.controls['mouse_input'],0xf1,1 if initial['mouse_input'] else 0);self.changed('mouse_input')
                 self.show('paging');self.snapshot(self.smoke.with_name(self.smoke.stem+'-paging.png'))
                 for page,_ in PAGES:
                     self.wndproc(hwnd,0x8002,[p for p,_ in PAGES].index(page),0)
                     assert self.page==page
                     for group,handles in self.groups.items():
-                        assert all(bool(u.IsWindowVisible(handle))==(group==page) for handle in handles),group
+                        # The hiding option and its hint are the controls a switch on their page can hide.
+                        assert all(bool(u.IsWindowVisible(handle))==(group==page and (handle not in (auto_hide,self.auto_hide_hint) or self.panel_auto_hide_shown)) for handle in handles),group
                 if self.service.directory.resolve().is_relative_to((panel.ROOT/'.verification').resolve()) or self.service.directory.resolve()==(panel.ROOT/'.validation-user').resolve():
                     self.show('strokes')
                     u.SetWindowTextW(self.controls['stroke_char'],'鼠');u.SetWindowTextW(self.controls['stroke_code'],'12345')
@@ -777,7 +812,7 @@ class Window:
                     self.show(page);self.snapshot(self.smoke.with_name(self.smoke.stem+'-'+page+'.png'))
                 aware=bool(u.AreDpiAwarenessContextsEqual(u.GetWindowDpiAwarenessContext(self.hwnd),c.c_void_p(-4)))
                 assert aware
-                self.smoke.write_text(json.dumps({'result':'PASS','native_controls':len(self.controls),'settings_categories':dict(PAGES),'all_category_visibility_and_navigation':True,'mouse_interaction_switches_visible_and_previewed':True,'unicode_item_readback':True,'key_capture_duplicate_reserved_device_escape_focus':True,'preset_custom_preview':True,'appearance_theme_font_layout':True,'appearance_schemes':len(self.state['appearance']['schemes']),'writes_config':False,'production_forwarding':False,'dpi':self.dpi,'scale':self.scale,'font_face':self.font_face,'per_monitor_v2':aware}),encoding='utf-8')
+                self.smoke.write_text(json.dumps({'result':'PASS','native_controls':len(self.controls),'settings_categories':dict(PAGES),'all_category_visibility_and_navigation':True,'mouse_interaction_switches_visible_and_previewed':True,'panel_auto_hide_follows_panel_switch':True,'unicode_item_readback':True,'key_capture_duplicate_reserved_device_escape_focus':True,'preset_custom_preview':True,'appearance_theme_font_layout':True,'appearance_schemes':len(self.state['appearance']['schemes']),'writes_config':False,'production_forwarding':False,'dpi':self.dpi,'scale':self.scale,'font_face':self.font_face,'per_monitor_v2':aware}),encoding='utf-8')
                 self.dirty=False;u.DestroyWindow(hwnd);return 0
             if msg==2:
                 self.cancel_capture();u.PostQuitMessage(0);return 0

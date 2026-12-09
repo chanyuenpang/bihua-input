@@ -329,6 +329,13 @@ def install():
             new_style,new_keys=migrate_keypad(old_style,old_keys)
             if new_keys!=old_keys or new_style!=str(old_style):
                 put(custom,panel.patch_text(panel.read(custom),{'bihua_keys/keypad_style':new_style,'bihua_keys/keypad':new_keys}).encode('utf-8'))
+        # The option that hid the resident panel at every startup now hides it
+        # while this input method is out of use. A value saved under its earlier
+        # name keeps that meaning under the current one.
+        style=user/'weasel.custom.yaml'
+        style_patch=(yaml.safe_load(panel.read(style)) or {}).get('patch') or {}
+        if panel.START_HIDDEN in style_patch and panel.AUTO_HIDE not in style_patch:
+            put(style,panel.patch_text(panel.read(style),{panel.AUTO_HIDE:bool(style_patch[panel.START_HIDDEN]),panel.START_HIDDEN:panel.REMOVE}).encode('utf-8'))
         filters=schema.get('engine',{}).get('filters',['simplifier','uniquifier'])
         carry_filter='lua_filter@*bihua_association_filter'
         if carry_filter not in filters:
