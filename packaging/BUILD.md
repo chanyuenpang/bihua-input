@@ -15,6 +15,8 @@ Install-Release.py 负责用户级安装事务，BihuaProfileSetup.cpp 负责需
 
 采用新引导器的安装与卸载共用当前 Windows 会话的产品锁。超过诊断等待阈值时继续等待子进程退出，保持产品锁。旧引导器仍使用各自既有的互斥规则。
 
-0.6.43：设置启动器直接调用随包 pythonw.exe 与 Native-Settings.py，发行载荷不再包含 Open-Settings.ps1。构建时还须用同一工具链编译 native/BihuaSettingsLauncher.cpp（/MT、/SUBSYSTEM:WINDOWS、user32.lib），将 BihuaSettingsLauncher.exe 放入 release/0.6.46。验证模式通过真实启动器运行设置冒烟测试。个人联想 JSON 解析改为分块拼接；运行 python -B scripts/Test-Json-Decode.py --runtime <候选解包目录> --packaged 验证实际发行解析器。
+0.6.46 合并公网 0.6.44 的安装器改动与本地开发线 0.6.43 的全部功能。前端与后台都从本仓库源码构建，不再沿用冻结载荷中的 0.5.12 前端；身份为 0.5.16。构建树由 vendor/weasel 加 native 下的扩展头文件组成：native/*.h 须全部放进构建树的 include 目录（BihuaRuntimeSettings.h、BihuaMouseTSF.h 只在 native 下）。编译器会把源文件路径写进程序，构建树与 Boost 须放在不含个人目录名的路径下，例如用 subst 映射的盘符。鼠标面板新增“开机启动时默认隐藏”（bihua_mouse/start_hidden），只作用于常驻面板，关闭鼠标输入时的圆角候选栏照常显示。Test-Hot-Settings-Backend.py 的后台隔离探针没有面板，启动可见性相关代码须判空。
+
+0.6.43：设置启动器直接调用随包 pythonw.exe 与 Native-Settings.py，发行载荷不再包含 Open-Settings.ps1。构建时还须用同一工具链从 native 目录按相对文件名编译 native/BihuaSettingsLauncher.cpp（/MT、/O2、/SUBSYSTEM:WINDOWS、user32.lib），将 BihuaSettingsLauncher.exe 放入 release/0.6.46。验证模式通过真实启动器运行设置冒烟测试。个人联想 JSON 解析改为分块拼接；运行 python -B scripts/Test-Json-Decode.py --runtime <候选解包目录> --packaged 验证实际发行解析器。
 
 0.6.43：配置由 compile_settings.py 在隔离目录编译，经 PREPARE/COMMIT/QUERY 发布；中断事务以 journal 与备份恢复。运行 Test-Settings-Transactions.py、Test-Settings-HotApply.py，以及 Test-Hot-Settings-Backend.py --runtime <解包目录> --server <候选后台> 验证真实会话；--interrupted-publications 0..5 覆盖发布中断。Test-Horizontal-Priority.py 验证单横的最终候选置顶。KeyboardCandidate 的原生验收使用 MouseEditorProbe --self-test，在受控 TSF 编辑框运行，覆盖 32/64 位；不能用浏览器 DOM 键盘事件代替物理输入验收。
