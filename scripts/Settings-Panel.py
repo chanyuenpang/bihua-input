@@ -135,7 +135,7 @@ def patch_text(text, updates):
     return result
 
 
-BOOLS = ['page_minus', 'page_brackets', 'page_comma', 'page_tab', 'page_keypad', 'association', 'horizontal', 'mouse_input', 'stroke_info', 'arrow_navigation', 'copy_stroke', 'selection_stroke']
+BOOLS = ['page_minus', 'page_brackets', 'page_comma', 'page_tab', 'page_keypad', 'association', 'horizontal', 'mouse_input', 'panel_start_hidden', 'stroke_info', 'arrow_navigation', 'copy_stroke', 'selection_stroke']
 GROUPS = {'page_minus': [('minus', 'Page_Up'), ('equal', 'Page_Down')],
           'page_brackets': [('bracketleft', 'Page_Up'), ('bracketright', 'Page_Down')],
           'page_comma': [('comma', 'Page_Up'), ('period', 'Page_Down')],
@@ -182,6 +182,7 @@ class Settings:
                     'font_size': style_patch.get('style/font_point', get(style, 'style/font_point', 18)),
                     'horizontal': bool(style_patch.get('style/horizontal', get(style, 'style/horizontal', False))),
                     'mouse_input': bool(style_patch.get('bihua_mouse/enabled', get(style, 'bihua_mouse/enabled', False))),
+                    'panel_start_hidden': bool(style_patch.get('bihua_mouse/start_hidden', get(style, 'bihua_mouse/start_hidden', False))),
                     'stroke_info': bool(style_patch.get('bihua_mouse/stroke_info', get(style, 'bihua_mouse/stroke_info', True))),
                     'copy_stroke': bool(style_patch.get('bihua_mouse/copy_stroke', get(style, 'bihua_mouse/copy_stroke', True))),
                     'selection_stroke': bool(style_patch.get('bihua_mouse/selection_stroke', get(style, 'bihua_mouse/selection_stroke', False))),
@@ -217,6 +218,7 @@ class Settings:
         existing = [read(path) for path in self.paths]
         style_updates=appearance.updates(settings,self.state()['appearance']['schemes'])
         style_updates['bihua_mouse/enabled']=settings['mouse_input']
+        style_updates['bihua_mouse/start_hidden']=settings['panel_start_hidden']
         style_updates['bihua_mouse/stroke_info']=settings['stroke_info']
         style_updates['bihua_mouse/copy_stroke']=settings['copy_stroke']
         style_updates['bihua_mouse/selection_stroke']=settings['selection_stroke']

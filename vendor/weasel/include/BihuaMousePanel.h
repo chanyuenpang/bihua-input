@@ -30,7 +30,7 @@ class BihuaMousePanel {
     std::lock_guard<std::mutex> lock(mutex);recorder.user=std::filesystem::absolute(user);recorder.app=std::filesystem::absolute(app);recorder.clipboard=copy;recorder.selection=selected;
   }
   void ObserveSelection(uint32_t scalar){
-    {std::lock_guard<std::mutex> lock(mutex);if(!recorder.selection||!enabled||!profileVisible||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
+    {std::lock_guard<std::mutex> lock(mutex);if(!recorder.selection||!enabled||!profileVisible||suppressed||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
       if(!recorder.Observe(BihuaPersonalRecorder::FromScalar(scalar),0x100000000ull+ ++selection_generation))return;
       ++revision;}
     if(window)PostMessageW(window,WM_APP+42,0,0);
@@ -137,6 +137,51 @@ class BihuaMousePanel {
     }
     if (window) PostMessageW(window, WM_APP + 42, 0, 0);
   }
+  // A panel hidden at startup stays off screen while this input method is
+  // active, until the user switches back to it. Target and profile states
+  // keep updating so the reveal shows the current projection.
+  void SetSuppressed(bool value) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (suppressed == value) return;
+      suppressed = value;
+      if(value)capture.Pause();
+      ++revision;
+      pressed = hovered = -1;
+    }
+    if (window) PostMessageW(window, WM_APP + 42, 0, 0);
+  }
+  bool Suppressed() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return suppressed;
+  }
+  // The startup visibility is remembered only while the option is enabled.
+  static constexpr wchar_t RegistryKey[] =
+      L"Software\\BihuaInputMethod\\MousePanel";
+  static bool ReadRememberedVisible() {
+    DWORD value = 0, size = 4;
+    return RegGetValueW(HKEY_CURRENT_USER, RegistryKey, L"Visible",
+                        RRF_RT_REG_DWORD, nullptr, &value, &size) ==
+               ERROR_SUCCESS && size == 4 && value == 1;
+  }
+  static void RememberVisible(bool visible) {
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, RegistryKey, 0, nullptr, 0,
+                        KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+      return;
+    DWORD value = visible ? 1 : 0;
+    RegSetValueExW(key, L"Visible", 0, REG_DWORD,
+                   reinterpret_cast<BYTE*>(&value), 4);
+    RegCloseKey(key);
+  }
+  static void ForgetRememberedVisible() {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RegistryKey, 0, KEY_SET_VALUE,
+                      &key) != ERROR_SUCCESS)
+      return;
+    RegDeleteValueW(key, L"Visible");
+    RegCloseKey(key);
+  }
   RECT ButtonRect(int id) {
     std::lock_guard<std::mutex> lock(mutex);
     return id >= 0 && id < static_cast<int>(buttons.size()) ? buttons[id] : RECT{};
@@ -177,7 +222,7 @@ class BihuaMousePanel {
   HWND capture_front=nullptr;
   void ArmPersonalKeys(){
     bool can;
-    {std::lock_guard<std::mutex> lock(mutex);can=enabled&&profileVisible&&recorder.view==BihuaPersonalRecorder::Draft&&!recorder.busy;}
+    {std::lock_guard<std::mutex> lock(mutex);can=enabled&&profileVisible&&!suppressed&&recorder.view==BihuaPersonalRecorder::Draft&&!recorder.busy;}
     if(!can)return;
     auto front=GetForegroundWindow();
     if(capture.active&&capture.allowed&&front==capture_front)return;
@@ -187,6 +232,7 @@ class BihuaMousePanel {
   }
   ULONG_PTR graphicsToken = 0;
   bool enabled = false, usable = false, profileVisible = false, targetVisible = false;
+  bool suppressed = false;
   enum class PointerGesture { Idle, PendingPress, Dragging };
   PointerGesture gesture = PointerGesture::Idle;
   double scale = 1;
@@ -441,7 +487,7 @@ class BihuaMousePanel {
       {
         std::lock_guard<std::mutex> lock(self->mutex);
         self->Layout();
-        show = self->enabled && self->profileVisible;
+        show = self->enabled && self->profileVisible && !self->suppressed;
         cancel=!show||(self->gesture!=PointerGesture::Idle&&self->pressed_revision!=self->revision);
         caption += self->ctx.preedit.str + L"\n";
         if(self->recorder.view!=BihuaPersonalRecorder::Normal){
@@ -714,7 +760,7 @@ class BihuaMousePanel {
     auto sequence=GetClipboardSequenceNumber();
     if(!sequence||sequence==clipboard_sequence)return;
     {std::lock_guard<std::mutex> lock(mutex);
-      if(!enabled||!profileVisible||!recorder.clipboard||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
+      if(!enabled||!profileVisible||suppressed||!recorder.clipboard||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
       if(recorder.view==BihuaPersonalRecorder::Draft){clipboard_sequence=sequence;return;}}
     if(!OpenClipboard(window)){
       if(clipboard_retry<3){const UINT waits[]={50,100,200};SetTimer(window,3,waits[clipboard_retry++],nullptr);}return;
@@ -1124,4 +1170,47 @@ class BihuaMousePanel {
     // No Rime calls on the UI thread and no backend lock while holding mutex.
     if (count && displayed) displayed(visible_generation,visible_revision,visible_base,count);
   }
+};
+
+// Startup visibility of the mouse panel. bihua_mouse/start_hidden keeps the
+// panel off screen until the user switches back to this input method. The
+// state at exit is remembered only while the option is enabled. The owner
+// serializes all calls.
+class BihuaMouseVisibility {
+ public:
+  // Applies the option each time it is read. The first reading in a process
+  // restores the remembered state; later ones keep the current panel.
+  void Load(BihuaMousePanel& panel, bool start_hidden) {
+    bool restore = start_hidden && boot_pending_;
+    boot_pending_ = false;
+    start_hidden_ = start_hidden;
+    seen_active_ = false;
+    if (!start_hidden) {
+      // Without the option the panel follows this input method as before.
+      BihuaMousePanel::ForgetRememberedVisible();
+      panel.SetSuppressed(false);
+    } else if (restore) {
+      panel.SetSuppressed(!BihuaMousePanel::ReadRememberedVisible());
+    }
+  }
+  // A profile that is activated again is the user switching back to this
+  // input method; it reveals a panel that started hidden.
+  void Activated(BihuaMousePanel& panel) {
+    if (start_hidden_) panel.SetSuppressed(false);
+  }
+  // Records whether the panel is on screen after its profile state changed.
+  void Shown(BihuaMousePanel& panel, bool profile_active, bool enabled) {
+    if (!start_hidden_) return;
+    bool visible = enabled && profile_active && !panel.Suppressed();
+    // Record only once this input method has been active, so sessions that
+    // connect later cannot undo a panel restored as visible.
+    if (visible) seen_active_ = true;
+    if (!seen_active_ || visible == remembered_) return;
+    remembered_ = visible;
+    BihuaMousePanel::RememberVisible(visible);
+  }
+
+ private:
+  bool start_hidden_ = false;
+  bool boot_pending_ = true, remembered_ = false, seen_active_ = false;
 };

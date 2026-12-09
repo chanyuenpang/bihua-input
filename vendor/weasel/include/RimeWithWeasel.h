@@ -108,6 +108,7 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   std::vector<std::wstring> m_mouse_candidates;
   int m_mouse_page_size=9,m_mouse_base=0;
   bool m_mouse_more=false;
+  BihuaMouseVisibility m_mouse_visibility;
   struct MouseExposure {DWORD session=0,generation=0;uint64_t revision=0;int first=0,count=0;};
   MouseExposure m_mouse_exposure;
   std::map<DWORD,HWND> m_mouse_targets;

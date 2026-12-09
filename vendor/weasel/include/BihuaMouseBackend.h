@@ -46,6 +46,7 @@ bool RimeWithWeaselHandler::_MouseHeartbeat() {
   if(!m_mouse_panel)return false;
   _UpdateNumLock();
   m_mouse_panel->SetProfileActive(_MouseProfileVisible());
+  m_mouse_visibility.Shown(*m_mouse_panel,_MouseProfileVisible(),m_mouse_enabled);
   auto mode_session=_MouseProfileSession();auto mode=m_mouse_profiles.find(mode_session);
   m_mouse_panel->SetModeAvailable(mode_session!=0);
   if(mode!=m_mouse_profiles.end())m_mouse_panel->SetKeyboardMode(mode->second.mode);
@@ -66,6 +67,7 @@ void RimeWithWeaselHandler::_UpdateMouse(DWORD session) {
   _UpdateNumLock();
   if(!m_mouse_panel)return;
   m_mouse_panel->SetProfileActive(_MouseProfileVisible());
+  m_mouse_visibility.Shown(*m_mouse_panel,_MouseProfileVisible(),m_mouse_enabled);
   weasel::Context context;auto style=m_base_style;
   bool ready=_MouseTargetValid();
   if(session!=0&&session!=m_mouse_state.session)return;
@@ -264,6 +266,9 @@ DWORD RimeWithWeaselHandler::MouseCommand(WEASEL_IPC_COMMAND command,DWORD value
   if(command==WEASEL_IPC_MOUSE_PROFILE){
     auto item=m_mouse_profiles.find(session);
     if(item==m_mouse_profiles.end())return 0;
+    // Sessions register as active when their client connects. A profile that
+    // is activated again is the user switching back to this input method.
+    if(value&&!item->second.active)m_mouse_visibility.Activated(*m_mouse_panel);
     item->second.active=!!value;
     if(!value){m_mouse_state.Blur(session);m_mouse_exposure={};}
     _UpdateMouse(0);return 1;
