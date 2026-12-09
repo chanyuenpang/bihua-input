@@ -2,6 +2,7 @@
 DWORD RimeWithWeaselHandler::PhysicalKeyEvent(const BihuaPhysicalEventV1& event,DWORD session,EatLine eat,bool query){
   std::lock_guard<std::recursive_mutex> lock(m_mouse_mutex);
   if(!event.Valid()||m_disabled||m_session_status_map.find(session)==m_session_status_map.end())return 0;
+  rime_api->set_property(to_session_id(session),"bihua_physical_protocol","1");
   weasel::KeyEvent legacy(event.rime);
   auto fallback=[&](){if(legacy.keycode)return static_cast<DWORD>(ProcessKeyEvent(legacy,session,eat));_Respond(session,eat);return DWORD(0);};
   auto& held=m_physical_keys[session];

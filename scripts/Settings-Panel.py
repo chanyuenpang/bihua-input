@@ -135,7 +135,7 @@ def patch_text(text, updates):
     return result
 
 
-BOOLS = ['page_minus', 'page_brackets', 'page_comma', 'page_tab', 'page_keypad', 'association', 'horizontal', 'mouse_input', 'panel_start_hidden', 'stroke_info', 'arrow_navigation', 'copy_stroke', 'selection_stroke']
+BOOLS = ['page_minus', 'page_brackets', 'page_comma', 'page_tab', 'page_keypad', 'keypad_center_start', 'association', 'horizontal', 'mouse_input', 'panel_start_hidden', 'stroke_info', 'arrow_navigation', 'copy_stroke', 'selection_stroke']
 GROUPS = {'page_minus': [('minus', 'Page_Up'), ('equal', 'Page_Down')],
           'page_brackets': [('bracketleft', 'Page_Up'), ('bracketright', 'Page_Down')],
           'page_comma': [('comma', 'Page_Up'), ('period', 'Page_Down')],
@@ -150,21 +150,9 @@ class Settings:
         self.lock = threading.Lock()
         self.previews = {}
         self.recovery_required = False
-        self.deploy = deploy or self.real_deploy
-
-    def real_deploy(self):
-        executable = DEPLOYER
-        native_receipt = Path(os.environ['LOCALAPPDATA']) / 'BihuaWeasel/installation.json'
-        if native_receipt.exists():
-            receipt = json.loads(native_receipt.read_text(encoding='utf-8'))
-            candidate = Path(receipt['directory']) / 'WeaselDeployer.exe'
-            allowed = (Path(os.environ['LOCALAPPDATA']) / 'BihuaWeasel').resolve()
-            if receipt.get('status') == 'installed' and candidate.resolve().is_relative_to(allowed) and candidate.is_file():
-                executable = candidate
-        result = subprocess.run([str(executable), '/deploy'], shell=False, timeout=60,
-                                creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True)
-        if result.returncode:
-            raise RuntimeError('小狼毫重新部署失败：' + str(result.returncode))
+        # An explicit callback is retained for isolated configuration tests.
+        # Production saves use the bounded, versioned runtime transaction.
+        self.deploy = deploy
 
     def compiled(self):
         return decode(read(self.directory / 'build/bihua_mvp.schema.yaml'))
@@ -193,6 +181,7 @@ class Settings:
         for name, keys in GROUPS.items():
             settings[name] = all(any(row.get('accept') == key and row.get('send') == send and row.get('when') == 'has_menu' for row in bindings) for key, send in keys if key != 'ISO_Left_Tab')
         settings['page_keypad'] = bool(value('bihua_keys/page_keypad', True))
+        settings['keypad_center_start'] = bool(value('bihua_keys/keypad_center_start', False))
         settings['symbol_toggle'] = value('bihua_keys/symbol_toggle','Num_Lock')
         for device, presets in [('letter', LETTER), ('keypad', KEYPAD)]:
             settings[device+'_style'] = str(value('bihua_keys/'+device+'_style', 'standard'))
@@ -216,7 +205,8 @@ class Settings:
             if type(settings[key]) is not int or not low <= settings[key] <= high:
                 raise ValueError('设置范围错误：' + key)
         existing = [read(path) for path in self.paths]
-        style_updates=appearance.updates(settings,self.state()['appearance']['schemes'])
+        current_state=self.state()
+        style_updates=appearance.updates(settings,current_state['appearance']['schemes'])
         style_updates['bihua_mouse/enabled']=settings['mouse_input']
         style_updates['bihua_mouse/start_hidden']=settings['panel_start_hidden']
         style_updates['bihua_mouse/stroke_info']=settings['stroke_info']
@@ -231,7 +221,7 @@ class Settings:
         owned.update(['Return', 'KP_Enter', 'KP_0', 'KP_6', 'KP_7', 'KP_8', 'KP_9',
                       'KP_1', 'KP_2', 'KP_3', 'KP_4', 'KP_5', 'd'])
         bindings = [row for row in bindings if row.get('accept') not in owned]
-        bindings += [{'when': 'has_menu', 'accept': key, 'send': 'space'} for key in ['Return', 'KP_Enter', 'KP_0']]
+        bindings += [{'when': 'has_menu', 'accept': key, 'send': 'space'} for key in ['KP_0']]
         for name, keys in GROUPS.items():
             if settings[name]:
                 bindings += [{'when': 'has_menu', 'accept': key, 'send': send} for key, send in keys]
@@ -246,24 +236,38 @@ class Settings:
             updates['bihua_keys/'+device] = key_settings[device+'_keys']
             updates['bihua_keys/'+device+'_style'] = key_settings[device+'_style']
         updates['bihua_keys/page_keypad'] = settings['page_keypad']
+        updates['bihua_keys/keypad_center_start'] = settings['keypad_center_start']
         updates['bihua_keys/symbol_toggle'] = key_settings['symbol_toggle']
         changed = [patch_text(existing[0], updates), patch_text(existing[1], {key:value for key,value in style_updates.items() if style_patch.get(key,REMOVE)!=value})]
         identity = secrets.token_urlsafe(20)
-        self.previews[identity] = (time.monotonic(), existing, changed, updates,style_updates)
+        changed_fields=sorted(key for key,value in settings.items() if current_state['settings'].get(key)!=value)
+        self.previews[identity] = (time.monotonic(), existing, changed, updates,style_updates,changed_fields)
         self.previews = {key: item for key, item in self.previews.items() if time.monotonic() - item[0] < 600}
         diff = ''.join(''.join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), fromfile=path.name, tofile=path.name)) for path, old, new in zip(self.paths, existing, changed))
-        return {'preview_id': identity, 'diff': diff or '配置没有变化，将重新部署以加载个人词库。'}
+        return {'preview_id': identity, 'diff': diff if changed_fields else '配置没有变化。', 'changed_fields':changed_fields}
 
     def apply(self, identity):
         with self.lock:
-            if self.recovery_required:
+            if self.recovery_required and self.deploy is not None:
                 raise RuntimeError('上次回滚未完成，请先恢复配置；暂时禁止继续保存')
+            if self.deploy is None and (self.directory/'.bihua-settings-transaction.json').exists():
+                from settings_runtime import reconcile_pending,SettingsWriterLock
+                with SettingsWriterLock(self.directory):reconcile_pending(self.directory)
+                self.recovery_required=False
             item = self.previews.pop(identity, None)
             if not item or time.monotonic() - item[0] >= 600:
                 raise ValueError('预览已过期，请重新预览')
-            _, existing, changed, updates,style_updates = item
+            _, existing, changed, updates,style_updates,changed_fields = item
             if [read(path) for path in self.paths] != existing:
                 raise RuntimeError('配置刚被其他程序修改，请刷新后重试')
+            if not changed_fields:
+                return {'message':'配置没有变化。','unchanged':True}
+            if self.deploy is None:
+                from settings_runtime import apply_settings
+                try:return apply_settings(self.directory,existing,changed,updates,style_updates,changed_fields)
+                except Exception:
+                    self.recovery_required=(self.directory/'.bihua-settings-transaction.json').exists()
+                    raise
             backup = self.directory / 'bihua-settings-backups' / uuid.uuid4().hex
             backup.mkdir(parents=True)
             existed = [path.exists() for path in self.paths]
@@ -278,7 +282,7 @@ class Settings:
                 for key in ['bihua_matcher/personal_association', 'bihua_matcher/static_association', 'bihua_association/pages', 'menu/page_size']:
                     if get(compiled, key) != updates[key]:
                         raise RuntimeError('编译配置未加载设置：' + key)
-                for key in ('bihua_keys/letter','bihua_keys/keypad','bihua_keys/letter_style','bihua_keys/keypad_style','bihua_keys/page_keypad','bihua_keys/symbol_toggle'):
+                for key in ('bihua_keys/letter','bihua_keys/keypad','bihua_keys/letter_style','bihua_keys/keypad_style','bihua_keys/page_keypad','bihua_keys/keypad_center_start','bihua_keys/symbol_toggle'):
                     actual=get(compiled,key)
                     if key.endswith('_style'): actual=str(actual)
                     if actual != updates[key]:
@@ -288,7 +292,7 @@ class Settings:
                 actual = [row for row in get(compiled, 'key_binder/bindings', []) if row.get('accept') in paging_keys]
                 if actual != expected:
                     raise RuntimeError('翻页快捷键未按设置加载')
-                for key in ['Return', 'KP_Enter', 'KP_0']:
+                for key in ['KP_0']:
                     if {'when': 'has_menu', 'accept': key, 'send': 'space'} not in get(compiled, 'key_binder/bindings', []):
                         raise RuntimeError('确认键未加载：' + key)
                 compiled_style = decode(read(self.directory / 'build/weasel.yaml'))

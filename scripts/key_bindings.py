@@ -41,7 +41,7 @@ def reserved_reason(value):
     names={0x10:'Shift 用于切换中英文',0xa0:'左 Shift 用于切换中英文',0xa1:'右 Shift 用于切换中英文',
            0x14:'Caps Lock 用于切换大小写状态',0x11:'Ctrl 属于系统快捷键',0xa2:'左 Ctrl 属于系统快捷键',0xa3:'右 Ctrl 属于系统快捷键',
            0x12:'Alt 属于系统快捷键',0xa4:'左 Alt 属于系统快捷键',0xa5:'右 Alt 属于系统快捷键',0x5b:'左 Win 属于系统快捷键',0x5c:'右 Win 属于系统快捷键',
-           0x1b:'Esc 用于取消输入',0x08:'Backspace 用于退格',0x09:'Tab 保留切换与翻页功能',0x20:'空格用于确认',0x0d:'Enter 保留确认或应用回车功能'}
+           0x1b:'Esc 用于取消输入',0x08:'Backspace 用于退格',0x09:'Tab 保留切换与翻页功能',0x20:'空格用于确认',0x0d:'Enter 保留应用回车功能'}
     return names.get(vk,'')
 
 def overlaps(left,right):

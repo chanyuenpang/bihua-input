@@ -5,6 +5,7 @@
 #include <BihuaKeyboardRoute.h>
 #include <WeaselIPCData.h>
 
+struct BihuaEditResponse;
 class CCandidateList;
 class CLangBarItemButton;
 class CCompartmentEventSink;
@@ -20,6 +21,11 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                   public ITfEditSession,
                   public ITfDisplayAttributeProvider {
  public:
+  ULONG EditActivation() const {return _editActivation;}
+  ULONGLONG ProjectionSerial() const {return _editProjection;}
+  bool CanProject(com_ptr<ITfContext> context, ULONG activation, ULONGLONG serial);
+  void InvalidateEditResponse(HRESULT result);
+  HRESULT ApplyEditResponse(TfEditCookie ec, com_ptr<ITfContext> context, const BihuaEditResponse& response);
   WeaselTSF();
   ~WeaselTSF();
 
@@ -116,9 +122,9 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   void _EndComposition(com_ptr<ITfContext> pContext, BOOL clear);
   BOOL _ShowInlinePreedit(com_ptr<ITfContext> pContext,
                           const std::shared_ptr<weasel::Context> context);
-  void _UpdateComposition(com_ptr<ITfContext> pContext);
+  void _UpdateComposition(com_ptr<ITfContext> pContext, bool expectedResponse = false);
   BOOL _IsComposing();
-  void _SetComposition(com_ptr<ITfComposition> pComposition);
+  void _SetComposition(com_ptr<ITfComposition> pComposition, com_ptr<ITfContext> context);
   void _SetCompositionPosition(const RECT& rc);
   BOOL _UpdateCompositionWindow(com_ptr<ITfContext> pContext);
   void _FinalizeComposition();
@@ -144,6 +150,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   HRESULT _RunMouseAction(DWORD token,com_ptr<ITfContext> context,TfEditCookie ec);
   com_ptr<ITfContext> _MouseContext();
   bool MousePanelEnabled() const {return _mousePanelEnabled;}
+  bool ServerCandidateUI() const {return _serverCandidateUI;}
+  int ModeProbe()const{return (_status.ascii_mode?1:0)|(_serverCandidateUI?2:0)|(_mousePanelEnabled?4:0);}
   /* UI */
   void _UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
   void _StartUI();
@@ -183,7 +191,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   BOOL _InitKeyEventSink();
   void _UninitKeyEventSink();
-  void _ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
+  bool _ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
 
   BOOL _InitPreservedKey();
   void _UninitPreservedKey();
@@ -203,6 +211,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   HRESULT _HandleCompartment(REFGUID guidCompartment);
 
   void _Reconnect();
+  ULONGLONG _nextServerRetry=0,_nextServerLaunch=0;
   std::wstring _GetRootDir();
 
   bool isImmersive() const {
@@ -225,6 +234,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   com_ptr<CCompartmentEventSink> _pConvertionCompartmentSink;
 
   com_ptr<ITfComposition> _pComposition;
+  com_ptr<ITfContext> _pCompositionContext;
 
   com_ptr<CLangBarItemButton> _pLangBarButton;
 
@@ -246,12 +256,14 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   TfGuidAtom _gaDisplayAttributeInput;
   HWND _mouseWindow=nullptr;
   bool _mouseOwnActive=true,_mousePanelEnabled=false,_endingMouseComposition=false;
+  bool _serverCandidateUI=true;
   com_ptr<ITfContext> _mouseContext;
   BihuaKeyboardRoute _mouseKeyboard;
   bool _mouseModeDirty=true,_mouseSelectionEnabled=false,_mouseSelectionPending=false;
   DWORD _mouseSelectedScalar=0;
   bool _mouseViewKeys[256]{};
-  BOOL _async_edit = false;
+  ULONG _editActivation = 0;
+  ULONGLONG _editProjection = 0;
   BOOL _committed = false;
   BOOL _isToOpenClose = false;
 };

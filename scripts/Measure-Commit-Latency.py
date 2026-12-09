@@ -22,7 +22,8 @@ for name in ('build','lua','opencc'):
 for file in source.iterdir():
     if file.is_file():shutil.copy2(file,user/file.name)
 if a.candidate_store:
-    shutil.copy2(ROOT/'rime/lua/bihua_association_store.lua',user/'lua/bihua_association_store.lua')
+    for name in ('bihua_association_store.lua','bihua_association_delta.lua'):
+        shutil.copy2(ROOT/'rime/lua'/name,user/'lua'/name)
 if a.without_save:
     file=user/'lua/bihua_association_store.lua'
     text=file.read_text(encoding='utf-8').replace('function M.save(owner)','function M.save(owner)\n  if true then return true end')

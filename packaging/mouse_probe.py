@@ -58,7 +58,7 @@ def branch(runtime,user,mode,style):
         out=action('n');assert '天' in out['candidates'];chosen=out['candidates'].index('天')
         out=action(str(chosen+1));assert out['commit']=='天' and out['candidates']
         expected=out['candidates'][0];assert action('1')['commit']==expected
-        action('Return');assert not frames[-1]['candidates']
+        before=frames[-1]['candidates'];action('Return');assert frames[-1]['candidates']==before and not frames[-1]['commit']
         out=query(['h','wildcard','p','n']);assert '天' in out['candidates'] and '？' in out['preedit']
         clear(session);assert action('BackSpace')['commit']==''
         out=query('z');assert out['preedit']=='𠃌'
@@ -81,7 +81,7 @@ def probe(runtime,user):
         assert frames[0]==frames[1],style+' mouse/keyboard mismatch'
     return {'result':'PASS','real_rime':True,'packaged_product_data_only':True,'keyboard_mouse_frames_equal':True,
             'custom_key_independent':True,'five_strokes':True,'wildcard':True,'paging':True,'candidate_commit':True,
-            'continuation_commit':True,'enter_closes':True,'keyboard_separator':True,'backspace':True,'empty_backspace_no_commit':True,'fold_glyph':True}
+            'continuation_commit':True,'enter_passes_without_commit':True,'keyboard_separator':True,'backspace':True,'empty_backspace_no_commit':True,'fold_glyph':True}
 
 if __name__=='__main__':
     if sys.argv[1]=='--branch':

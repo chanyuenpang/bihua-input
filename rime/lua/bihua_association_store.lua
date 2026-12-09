@@ -2,6 +2,7 @@
 -- snapshot replacement. JSON codec is vendored rxi/json.lua (MIT).
 local Core = require("bihua_association_core")
 local Json = require("bihua_json")
+local Delta = require("bihua_association_delta")
 local M = {}
 local owners = {}
 
@@ -33,7 +34,8 @@ local function read(path)
   if not decoded then return nil, "invalid_payload" end
   local valid = pcall(Core.restore, snapshot)
   if not valid then return nil, "invalid_personal_state" end
-  return {snapshot=snapshot, revision=envelope.revision, bytes=bytes}
+  return {snapshot=snapshot, revision=envelope.revision, bytes=bytes,
+          checksum=envelope.checksum}
 end
 
 local function acquire_lock(path)
@@ -70,6 +72,7 @@ function M.open(path)
   end
   local owner = {path=path, lock=lock, revision=data and data.revision or 0, recovered=recovered,
                  disk_bytes=data and data.bytes or nil,
+                 disk_checksum=data and data.checksum or "",
                  state=data and Core.restore(data.snapshot) or Core.new(1000),
                  status=data and (recovered and "recovered_backup" or "ok") or
                         (error == "missing" and "new" or "read_failed:" .. tostring(error))}
@@ -98,8 +101,41 @@ local function fail(owner, reason)
   return false, reason
 end
 
-function M.save(owner)
+function M.attach(owner, context)
+  context:set_property("bihua_store_lock", owner.lock and not owner.read_only and "1" or "0")
+  context:set_property("bihua_store_revision", tostring(owner.revision))
+  context:set_property("bihua_store_checksum", owner.disk_checksum or "")
+end
+
+function M.save(owner, context)
   if owner.read_only or not owner.lock then return fail(owner, owner.status) end
+  if context and context:get_property("bihua_store_async") == "1" then
+    local error = context:get_property("bihua_store_error")
+    if error ~= "" then
+      owner.read_only, owner.status = true, error
+      return false, error
+    end
+    -- Several notifiers may save during one Rime call. Coalesce all of them
+    -- against the earliest base until the owner has drained this property.
+    if context:get_property("bihua_store_delta") == "" then
+      owner.pending_snapshot = owner.last_snapshot
+      owner.pending_revision = owner.revision
+    elseif not owner.pending_snapshot or owner.revision ~= owner.pending_revision + 1 then
+      owner.read_only, owner.status = true, "learning_projection_order_mismatch"
+      return false, owner.status
+    end
+    local snapshot = owner.state:snapshot()
+    local bytes = Json.encode(Delta.between(owner.pending_snapshot, snapshot, owner.pending_revision))
+    if #bytes > 256 * 1024 then
+      owner.read_only, owner.status = true, "learning_projection_too_large"
+      return false, owner.status
+    end
+    context:set_property("bihua_store_delta", bytes)
+    owner.revision = owner.pending_revision + 1
+    owner.last_snapshot = snapshot
+    owner.status = "pending"
+    return true
+  end
   -- Under the native process lock, compare the exact last validated/written
   -- bytes. Re-parsing and rebuilding all indices on every commit blocks input.
   -- External edits, including same-revision changes, still fail closed.
@@ -109,8 +145,9 @@ function M.save(owner)
   if not disk and owner.revision ~= 0 and not owner.recovered then return fail(owner, "write_conflict") end
   local snapshot = owner.state:snapshot()
   local payload = Json.encode(snapshot)
+  local digest = checksum(payload)
   local envelope = Json.encode({format=1, revision=owner.revision + 1,
-                                payload=payload, checksum=checksum(payload)}) .. "\n"
+                                payload=payload, checksum=digest}) .. "\n"
   local temporary, backup = owner.path .. ".pending", owner.path .. ".previous"
   local file, message = io.open(temporary, "wb")
   if not file then return fail(owner, "write_failed:" .. tostring(message)) end
@@ -137,6 +174,7 @@ function M.save(owner)
   end
   owner.revision = owner.revision + 1
   owner.disk_bytes = envelope
+  owner.disk_checksum = digest
   owner.last_snapshot = snapshot
   owner.recovered, owner.status = false, "ok"
   return true

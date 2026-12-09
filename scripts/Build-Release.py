@@ -30,16 +30,18 @@ def build():
     APP.mkdir(parents=True,exist_ok=True);DIST.mkdir(exist_ok=True)
     private=ROOT/'.verification/independent-package-0.5.2'
     native=ROOT/'.verification/weasel-native'
-    for name in ['rime.dll','WinSparkle.dll','WeaselDeployer.exe','BihuaSettingsLauncher.exe']:
+    for name in ['rime.dll','WinSparkle.dll','WeaselDeployer.exe']:
         copy(private/name,APP/name)
+    copy(OUT/'BihuaSettingsLauncher.exe',APP/'BihuaSettingsLauncher.exe')
     copy(native/'weasel-0.17.4/output/WeaselServer.exe',APP/'WeaselServer.exe')
     for name in ['bihua32.dll','bihua64.dll','BihuaProfileSetup.exe','LICENSE.txt']:
         copy(native/'package'/name,APP/name)
+    for bits in [32,64]:copy(native/'package'/('BihuaFrontendProbe'+str(bits)+'.exe'),APP/('BihuaFrontendProbe'+str(bits)+'.exe'))
     copy(OUT/'Uninstall.exe',APP/'Uninstall.exe')
     copy(private/'python',APP/'python')
     for path in Path('C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT').glob('*.dll'):
         copy(path,APP/path.name)
-    for name in ['Test-Symbol-Mode.py','Open-Settings.ps1','Native-Settings.py','Settings-Panel.py','appearance.py','key_bindings.py','Manage-Personal.py','personal_data.py','personal_strokes.py','stroke_icons.py']:
+    for name in ['Test-Symbol-Mode.py','Native-Settings.py','Settings-Panel.py','settings_runtime.py','settings_pipe.py','appearance.py','key_bindings.py','Manage-Personal.py','personal_data.py','personal_strokes.py','stroke_icons.py']:
         copy(ROOT/'scripts'/name,APP/'scripts'/name)
     for path in (ROOT/'packaging').glob('*.py'):copy(path,APP/'scripts'/path.name)
     for name in ['default.yaml','key_bindings.yaml','punctuation.yaml','symbols.yaml','weasel.yaml']:
@@ -96,10 +98,12 @@ The installer contains no personal dictionary, personal stroke aliases or learne
     if '--reuse-source' in sys.argv and source_archive.exists():
         cached=source_archive.with_suffix('.cached.zip');shutil.copy2(source_archive,cached)
     with zipfile.ZipFile(source_archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+        for name in ['settings_runtime.py','settings_pipe.py','Test-Hot-Settings-Backend.py','Test-Settings-HotApply.py','Test-Settings-Transactions.py','Test-Horizontal-Priority.py','Test-Enter-Equivalence.py','Test-Keypad-Navigation.py','Test-Settings-Binding.py']:
+            z.write(ROOT/'scripts'/name,'project/scripts/'+name)
         for folder in ['native','rime','settings','packaging','assets','tests']:
             for path in (ROOT/folder).rglob('*'):
                 if path.is_file() and '__pycache__' not in path.parts: z.write(path,'project/'+path.relative_to(ROOT).as_posix())
-        for name in ['Build-Release.py','Build-Open-Profile.py','Build-Local-Profile.py','Build-Provided-Profile.py','release_profile.py','Test-Provided-Data.py','Test-Provided-Rime.py','Test-Keypad-Learning.py','Test-Symbol-Mode.py','Test-Physical-Key-Bindings.py','Settings-Panel.py','Native-Settings.py','appearance.py','Open-Settings.ps1','Manage-Personal.py','personal_data.py','personal_strokes.py','Test-Personal-Strokes.py','Test-Personal-Stroke-Save.py','key_bindings.py','stroke_icons.py','Test-Release-Transactions.py','Test-Bootstrap-Extraction.py','Test-Json-Decode.py','Test-Installer-Scheduler.py','Test-Appearance.py','Test-Settings-Panel.py','Patch-Single-Menu.py','Patch-Native-Source.py','Patch-Native-Menus.py','Patch-Independent-Profile.py','Patch-Mouse-Input.py','Patch-Physical-Keys.py']:
+        for name in ['Build-Release.py','Build-Open-Profile.py','Build-Local-Profile.py','Build-Provided-Profile.py','release_profile.py','Test-Provided-Data.py','Test-Provided-Rime.py','Test-Keypad-Learning.py','Test-Symbol-Mode.py','Test-Physical-Key-Bindings.py','Settings-Panel.py','Native-Settings.py','appearance.py','Manage-Personal.py','personal_data.py','personal_strokes.py','Test-Personal-Strokes.py','Test-Personal-Stroke-Save.py','key_bindings.py','stroke_icons.py','Test-Release-Transactions.py','Test-Language-Profile.py','Test-Bootstrap-Extraction.py','Test-Json-Decode.py','Test-Installer-Scheduler.py','Test-Appearance.py','Test-Settings-Panel.py','Patch-Single-Menu.py','Patch-Native-Source.py','Patch-Native-Menus.py','Patch-Independent-Profile.py','Patch-Mouse-Input.py','Patch-Physical-Keys.py']:
             z.write(ROOT/'scripts'/name,'project/scripts/'+name)
         for name in ['LICENSE','README.md','THIRD-PARTY.md','requirements-dev.txt','vendor/rxi-json/LICENSE']:
             z.write(ROOT/name,'project/'+name)
@@ -107,9 +111,15 @@ The installer contains no personal dictionary, personal stroke aliases or learne
         for name in lock['source_exports']:
             z.write(release_profile.DEFAULT_SOURCE/name,'data/provided-wetype/'+name)
         if cached:
+            weasel=native/'weasel-0.17.4'
+            for path in weasel.rglob('*'):
+                rel=path.relative_to(weasel)
+                if any(part in ['output','msbuild','lib','lib64','.git'] for part in rel.parts):continue
+                if path.is_file() and path.suffix.lower() not in ['.obj','.pdb','.dll','.exe','.lib','.bin','.ipch']:
+                    z.write(path,'weasel-0.17.4/'+rel.as_posix())
             with zipfile.ZipFile(cached) as old:
                 for item in old.infolist():
-                    if not item.filename.startswith(('project/','data/provided-wetype/','data/conway/')):z.writestr(item,old.read(item))
+                    if not item.filename.startswith(('project/','weasel-0.17.4/','data/provided-wetype/','data/conway/')):z.writestr(item,old.read(item))
         else:
             dependency_source(z,native)
     if cached:cached.unlink()
@@ -129,7 +139,7 @@ def dependency_source(z,native):
         z.write(archive,'dependencies/boost_1_84_0.7z',compress_type=zipfile.ZIP_STORED)
         z.write(boost/'LICENSE_1_0.txt','boost-1.84.0/LICENSE_1_0.txt')
 def finalize():
-    manifest={'version':VERSION,'product':'BihuaInput','profile':json.loads(release_profile.LOCK_PATH.read_text(encoding='utf-8'))['profile_id'],'frontend_version':'0.5.12','physical_event_protocol':1,'files':{}}
+    manifest={'version':VERSION,'product':'BihuaInput','profile':json.loads(release_profile.LOCK_PATH.read_text(encoding='utf-8'))['profile_id'],'frontend_version':'0.5.16','physical_event_protocol':1,'files':{}}
     for path in sorted(APP.rglob('*')):
         if path.is_file() and path.name!='release-manifest.json':
             rel=path.relative_to(APP).as_posix()

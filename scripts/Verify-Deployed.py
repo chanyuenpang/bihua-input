@@ -32,7 +32,7 @@ def main():
     assert panel.get(config, 'bihua_matcher/static_association') is True
     assert panel.get(config, 'key_binder/import_preset') is None
     bindings = panel.get(config, 'key_binder/bindings')
-    for key in ['Return', 'KP_Enter', 'KP_0']:
+    for key in ['KP_0']:
         assert {'when': 'has_menu', 'accept': key, 'send': 'space'} in bindings
     assert not any(row.get('accept') in ['KP_6', 'KP_7'] for row in bindings)
     manifest = json.loads((directory / 'bihua_local.manifest.json').read_text(encoding='utf-8'))

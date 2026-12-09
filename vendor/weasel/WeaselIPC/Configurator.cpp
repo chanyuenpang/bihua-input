@@ -17,6 +17,7 @@ void Configurator::Store(Deserializer::KeyType const& key,
   if (!m_pTarget->p_config || key.size() < 2)
     return;
   bool bool_value = (!value.empty() && value != L"0");
+  if (key[1] == L"server_candidate_ui") m_pTarget->p_config->server_candidate_ui = bool_value;
   if (key[1] == L"mouse_selection_enabled") m_pTarget->p_config->mouse_selection_enabled = bool_value;
   if (key[1] == L"mouse_panel_enabled") m_pTarget->p_config->mouse_panel_enabled = bool_value;
   if (key[1] == L"inline_preedit") {

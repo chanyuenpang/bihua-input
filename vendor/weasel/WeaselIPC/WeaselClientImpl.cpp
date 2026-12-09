@@ -43,6 +43,7 @@ void ClientImpl::_InitializeClientInfo() {
 }
 
 bool ClientImpl::Connect(ServerLauncher const& launcher) {
+  if(GetTickCount64()<retry_after)return false;
   return channel.Connect();
 }
 
@@ -50,6 +51,7 @@ void ClientImpl::Disconnect() {
   if (_Active())
     EndSession();
   channel.Disconnect();
+  session_id=0;physical_capability=-1;response_ready=false;
 }
 
 void ClientImpl::ShutdownServer() {
@@ -159,6 +161,10 @@ void ClientImpl::TrayCommand(UINT menuId) {
   _SendMessage(WEASEL_IPC_TRAY_COMMAND, menuId, session_id);
 }
 
+bool ClientImpl::TrayCommandResult(UINT menuId) {
+  return _SendMessage(WEASEL_IPC_TRAY_COMMAND, menuId, session_id) != 0;
+}
+
 void ClientImpl::StartSession() {
   if (_Active() && Echo())
     return;
@@ -193,10 +199,10 @@ bool ClientImpl::Echo() {
 }
 
 bool ClientImpl::GetResponseData(ResponseHandler const& handler) {
-  if (!handler) {
+  if (!handler||!response_ready) {
     return false;
   }
-
+  response_ready=false;
   return channel.HandleResponseData(handler);
 }
 
@@ -204,6 +210,7 @@ bool ClientImpl::_WriteClientInfo() {
   channel << L"action=session\n";
   channel << L"session.client_app=" << app_name.c_str() << L"\n";
   channel << L"session.client_type=" << (is_ime ? L"ime" : L"tsf") << L"\n";
+  if(!is_ime)channel << L"session.server_candidate_ui=1\nsession.frontend_build=0.5.16\nsession.bounded_ipc=1\nsession.tray_only_mode=1\n";
   channel << L".\n";
   return true;
 }
@@ -211,11 +218,23 @@ bool ClientImpl::_WriteClientInfo() {
 LRESULT ClientImpl::_SendMessage(WEASEL_IPC_COMMAND Msg,
                                  DWORD wParam,
                                  DWORD lParam) {
+  response_ready=false;
+  if(GetTickCount64()<retry_after){channel.ClearBufferStream();return 0;}
   try {
     PipeMessage req{Msg, wParam, lParam};
-    return channel.Transact(req);
+    DWORD budget=Msg==WEASEL_IPC_START_SESSION?250:
+        Msg==WEASEL_IPC_TRAY_COMMAND?1500:100;
+    auto result=channel.Transact(req,budget);
+    response_ready=channel.ReceivedBodyBytes()!=0;
+    return result;
   } catch (DWORD /* ex */) {
-    return 0;
+    const bool unknown=channel.RequestSent();
+    channel.Disconnect();session_id=0;physical_capability=-1;
+    retry_after=GetTickCount64()+1000;
+    OutputDebugStringW(L"Bihua IPC deadline/connection failure: session discarded; request will not replay.\n");
+    // A sent key may already have changed Rime. Do not also deliver it to
+    // the application or parse an earlier commit as this key's response.
+    return unknown&&(Msg==WEASEL_IPC_PROCESS_KEY_EVENT||Msg==WEASEL_IPC_PHYSICAL_KEY)?1:0;
   }
 }
 
@@ -269,6 +288,7 @@ bool Client::RegisterMouseTarget(HWND hwnd) {
 }
 void Client::SetMouseProfileActive(bool active) {m_pImpl->MouseCommand(WEASEL_IPC_MOUSE_PROFILE,active?1:0);}
 bool Client::MouseKeyboardMode(DWORD mode) {return m_pImpl->MouseCommand(WEASEL_IPC_MOUSE_KEYBOARD_MODE,mode)!=0;}
+bool Client::SetAsciiMode(bool ascii){return m_pImpl->MouseCommand(WEASEL_IPC_SET_ASCII_MODE,ascii?1:0)!=0;}
 DWORD Client::TakeMouseModeToggle() {return m_pImpl->MouseCommand(WEASEL_IPC_MOUSE_MODE_TAKE,0);}
 bool Client::MouseSelectedScalar(DWORD scalar) {return m_pImpl->MouseCommand(WEASEL_IPC_MOUSE_SELECTION,scalar)!=0;}
 DWORD Client::MouseView(DWORD request) {return m_pImpl->MouseCommand(WEASEL_IPC_MOUSE_VIEW,request);}
@@ -308,9 +328,15 @@ void Client::TrayCommand(UINT menuId) {
   m_pImpl->TrayCommand(menuId);
 }
 
+bool Client::TrayCommandResult(UINT menuId) {
+  return m_pImpl->TrayCommandResult(menuId);
+}
+
 bool Client::Echo() {
   return m_pImpl->Echo();
 }
+
+bool Client::HasResponseData() const { return m_pImpl->HasResponseData(); }
 
 bool Client::GetResponseData(ResponseHandler handler) {
   return m_pImpl->GetResponseData(handler);

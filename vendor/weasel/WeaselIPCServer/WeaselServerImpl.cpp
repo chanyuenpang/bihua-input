@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "WeaselServerImpl.h"
 #include <mutex>
+#include <atomic>
 #include <Windows.h>
 #include <BihuaServerIdentity.h>
 #include <resource.h>
@@ -12,23 +13,44 @@ namespace weasel {
 class ServerPipeConnection : public PipeChannel<DWORD,PipeMessage> {
  public:
   ServerPipeConnection():PipeChannel(GetPipeName()){}
+  void CopyRequest(const ServerPipeConnection& other){
+    memcpy(buffer.get(),other.buffer.get(),buff_size);
+    received_body_bytes=other.received_body_bytes;has_body=false;
+  }
+  void CopyReply(const ServerPipeConnection& other){
+    memcpy(buffer.get(),other.buffer.get(),buff_size);
+    has_body=other.has_body;received_body_bytes=other.received_body_bytes;
+  }
   void Receive(HANDLE pipe,PipeMessage& message){_Receive(pipe,&message,sizeof(message));}
   void Reply(HANDLE pipe,DWORD result){
     *reinterpret_cast<DWORD*>(buffer.get())=result;
     DWORD size=static_cast<DWORD>(has_body?buff_size:sizeof(result)),written=0;
     // Write after the Rime API lock is released. Do not flush a named pipe:
     // FlushFileBuffers waits for its peer and can freeze every input client.
+    // A stalled reader cannot retain its connection worker/session forever.
+    DWORD mode=PIPE_READMODE_MESSAGE|PIPE_NOWAIT;
+    if(!SetNamedPipeHandleState(pipe,&mode,nullptr,nullptr))throw GetLastError();
     BOOL ok=WriteFile(pipe,buffer.get(),size,&written,nullptr);
     DWORD error=ok?ERROR_WRITE_FAULT:GetLastError();
+    mode=PIPE_READMODE_MESSAGE|PIPE_WAIT;
+    if(!SetNamedPipeHandleState(pipe,&mode,nullptr,nullptr))throw GetLastError();
     ClearBufferStream();
     if(!ok||written!=size)throw error;
   }
+};
+struct PipeDispatch {
+  PipeMessage message{};DWORD pid=0,result=0;ULONGLONG connection=0,expires=0;
+  bool closing=false;
+  enum {Queued,Running,Completed,Expired};std::atomic<int> state{Queued};
+  ServerPipeConnection channel;
+  HANDLE done=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+  ~PipeDispatch(){if(done)CloseHandle(done);}
 };
 class PipeServer : public PipeChannel<DWORD, PipeMessage> {
  public:
   using ServerRunner = std::function<void()>;
   using Respond = std::function<void(Msg)>;
-  using ServerHandler = std::function<void(PipeMessage, DWORD, ServerPipeConnection&, Respond)>;
+  using ServerHandler = std::function<void(PipeMessage,DWORD,ULONGLONG,bool,ServerPipeConnection&,Respond)>;
 
   PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s);
 
@@ -38,7 +60,7 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
   ServerRunner GetServerRunner(ServerHandler const& handler);
 
  private:
-  void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
+  static void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
 };
 }  // namespace weasel
 
@@ -118,10 +140,9 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
-  if (m_pRequestHandler) {
-    m_pRequestHandler->Finalize();
-    m_pRequestHandler = nullptr;
-  }
+  // Do not wait for persistence in the synchronous Windows shutdown callback.
+  // The application finalizes after its owner message loop has exited.
+  if(wParam)Stop();
   return 0;
 }
 
@@ -145,7 +166,7 @@ LRESULT ServerImpl::OnCommand(UINT uMsg,
     bHandled = FALSE;
     return 0;
   }
-  it->second();  // execute command
+  bHandled = it->second() ? TRUE : FALSE;  // return command acknowledgement
   return 0;
 }
 
@@ -180,7 +201,26 @@ int ServerImpl::Stop() {
   return 0;
 }
 
-static std::mutex g_api_mutex;
+LRESULT ServerImpl::OnPipeDispatch(UINT,WPARAM,LPARAM value,BOOL&){
+  std::unique_ptr<std::shared_ptr<PipeDispatch>> delivery(reinterpret_cast<std::shared_ptr<PipeDispatch>*>(value));
+  auto request=*delivery;
+  if(request->closing){
+    for(auto it=m_session_connections.begin();it!=m_session_connections.end();){
+      if(it->second!=request->connection){++it;continue;}
+      auto session=it->first;it=m_session_connections.erase(it);m_session_owners.erase(session);
+      if(m_pRequestHandler)m_pRequestHandler->RemoveSession(session);
+    }
+  }else if(GetTickCount64()<request->expires){
+    int expected=PipeDispatch::Queued;
+    if(!request->state.compare_exchange_strong(expected,PipeDispatch::Running)){SetEvent(request->done);return 0;}
+    m_request_pid=request->pid;m_request_channel=&request->channel;m_request_connection=request->connection;
+    try{HandlePipeMessage(request->message,[&](DWORD result){request->result=result;});}
+    catch(...){request->result=0;}
+    m_request_channel=nullptr;m_request_pid=0;m_request_connection=0;
+  }
+  request->state=PipeDispatch::Completed;
+  SetEvent(request->done);return 0;
+}
 
 int ServerImpl::Run() {
   // This workaround causes a VC internal error:
@@ -189,15 +229,27 @@ int ServerImpl::Run() {
   // auto handler = boost::bind(&ServerImpl::HandlePipeMessage, this);
   // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
   //
-  auto listener = [this](PipeMessage msg,DWORD pid,ServerPipeConnection& connection,PipeServer::Respond resp) -> void {
-    DWORD result=0;
-    {
-      std::lock_guard guard(g_api_mutex);
-      m_request_pid=pid;m_request_channel=&connection;
-      HandlePipeMessage(msg,[&](DWORD value){result=value;});
-      m_request_channel=nullptr;
+  const auto target=m_hWnd;
+  auto listener = [target](PipeMessage msg,DWORD pid,ULONGLONG epoch,bool closing,ServerPipeConnection& connection,PipeServer::Respond resp) -> void {
+    // Rime and HWND state have one owner: this window's thread. Pipe workers
+    // only transfer value buffers and write replies; neither owns UI locks.
+    auto request=std::make_shared<PipeDispatch>();
+    request->message=msg;request->pid=pid;request->connection=epoch;request->closing=closing;
+    request->channel.CopyRequest(connection);
+    const DWORD budget=msg.Msg>=WEASEL_IPC_SETTINGS_PREPARE&&msg.Msg<=WEASEL_IPC_SETTINGS_QUERY?2000:
+        msg.Msg==WEASEL_IPC_START_SESSION?250:msg.Msg==WEASEL_IPC_TRAY_COMMAND?1500:100;
+    request->expires=GetTickCount64()+budget;
+    auto delivery=std::make_unique<std::shared_ptr<PipeDispatch>>(request);
+    if(!request->done||!::PostMessageW(target,WM_APP+90,0,reinterpret_cast<LPARAM>(delivery.get())))throw DWORD(ERROR_INVALID_WINDOW_HANDLE);
+    delivery.release();
+    if(closing)return;
+    if(WaitForSingleObject(request->done,budget)!=WAIT_OBJECT_0){
+      int expected=PipeDispatch::Queued;request->state.compare_exchange_strong(expected,PipeDispatch::Expired);
+      throw DWORD(ERROR_TIMEOUT);
     }
-    resp(result);
+    // Owner completed before the buffer is transferred back to this worker.
+    connection.CopyReply(request->channel);
+    resp(request->result);
   };
   pipeThread = std::make_unique<boost::thread>(
       [this, &listener]() { channel->Listen(listener); });
@@ -392,6 +444,17 @@ DWORD ServerImpl::OnMouseCommand(WEASEL_IPC_COMMAND command,DWORD value,DWORD se
   return m_pRequestHandler->MouseCommand(command,value,session,[this](std::wstring& line){*m_request_channel<<line;return true;});
 }
 
+DWORD ServerImpl::OnSettings(WEASEL_IPC_COMMAND command,DWORD token,DWORD unused){
+  if(!m_pRequestHandler||!m_request_pid)return 0;
+  BihuaSettingsRequest request;
+  const BihuaSettingsRequest* input=nullptr;
+  if(command==WEASEL_IPC_SETTINGS_PREPARE){
+    if(token!=sizeof(request)||m_request_channel->ReceivedBodyBytes()!=sizeof(request))return 0;
+    memcpy(&request,m_request_channel->ReceivedPayload(),sizeof(request));input=&request;
+  }
+  return m_pRequestHandler->SettingsCommand(command,token,m_request_pid,input,
+      [this](std::wstring& line){*m_request_channel<<line;return true;});
+}
 DWORD ServerImpl::OnPhysicalKey(WEASEL_IPC_COMMAND command,DWORD size,DWORD session){
   auto owner=m_session_owners.find(session);
   if(!m_pRequestHandler||!m_request_pid||owner==m_session_owners.end()||owner->second!=m_request_pid)return 0;
@@ -422,8 +485,16 @@ DWORD ServerImpl::OnPhysicalKey(WEASEL_IPC_COMMAND command,DWORD size,DWORD sess
 template <typename _Resp>
 void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
   DWORD result = 0;
+  if(pipe_msg.lParam&&pipe_msg.Msg<WEASEL_IPC_SETTINGS_PREPARE&&pipe_msg.Msg!=WEASEL_IPC_START_SESSION){
+    auto owner=m_session_connections.find(pipe_msg.lParam);
+    if(owner==m_session_connections.end()||owner->second!=m_request_connection){resp(0);return;}
+  }
 
   MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)
+  PIPE_MSG_HANDLE(WEASEL_IPC_SETTINGS_PREPARE, OnSettings)
+  PIPE_MSG_HANDLE(WEASEL_IPC_SETTINGS_COMMIT, OnSettings)
+  PIPE_MSG_HANDLE(WEASEL_IPC_SETTINGS_ABORT, OnSettings)
+  PIPE_MSG_HANDLE(WEASEL_IPC_SETTINGS_QUERY, OnSettings)
   PIPE_MSG_HANDLE(WEASEL_IPC_MOUSE_REGISTER, OnMouseCommand)
   PIPE_MSG_HANDLE(WEASEL_IPC_MOUSE_TAKE, OnMouseCommand)
   PIPE_MSG_HANDLE(WEASEL_IPC_MOUSE_EXECUTE, OnMouseCommand)
@@ -432,6 +503,7 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
   PIPE_MSG_HANDLE(WEASEL_IPC_MOUSE_VIEW, OnMouseCommand)
   PIPE_MSG_HANDLE(WEASEL_IPC_MOUSE_KEYBOARD_MODE, OnMouseCommand)
   PIPE_MSG_HANDLE(WEASEL_IPC_MOUSE_MODE_TAKE, OnMouseCommand)
+  PIPE_MSG_HANDLE(WEASEL_IPC_SET_ASCII_MODE, OnMouseCommand)
   PIPE_MSG_HANDLE(WEASEL_IPC_MOUSE_SELECTION, OnMouseCommand)
   PIPE_MSG_HANDLE(WEASEL_IPC_PHYSICAL_CAPABILITY, OnPhysicalKey)
   PIPE_MSG_HANDLE(WEASEL_IPC_PHYSICAL_KEY, OnPhysicalKey)
@@ -455,8 +527,8 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
   PIPE_MSG_HANDLE(WEASEL_IPC_CHANGE_PAGE, OnChangePage);
   PIPE_MSG_HANDLE(WEASEL_IPC_TRAY_COMMAND, OnCommand);
   END_MAP_PIPE_MSG_HANDLE(result);
-  if(pipe_msg.Msg==WEASEL_IPC_START_SESSION&&result)m_session_owners[result]=m_request_pid;
-  if(pipe_msg.Msg==WEASEL_IPC_END_SESSION)m_session_owners.erase(pipe_msg.lParam);
+  if(pipe_msg.Msg==WEASEL_IPC_START_SESSION&&result){m_session_owners[result]=m_request_pid;m_session_connections[result]=m_request_connection;}
+  if(pipe_msg.Msg==WEASEL_IPC_END_SESSION){m_session_owners.erase(pipe_msg.lParam);m_session_connections.erase(pipe_msg.lParam);}
   resp(result);
 }
 
@@ -470,7 +542,7 @@ void PipeServer::Listen(ServerHandler const& handler) {
       boost::this_thread::interruption_point();
       pipe = _ConnectServerPipe(pname);
       boost::thread th(
-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+          [handler, pipe] { _ProcessPipeThread(pipe, handler); });
     } catch (DWORD ex) {
       _FinalizePipe(pipe);
     }
@@ -484,9 +556,10 @@ PipeServer::ServerRunner PipeServer::GetServerRunner(
 }
 
 void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
+  static std::atomic<ULONGLONG> next{0};auto epoch=++next;
+  ServerPipeConnection connection;
+  ULONG peer_pid=0;GetNamedPipeClientProcessId(pipe,&peer_pid);
   try {
-    ServerPipeConnection connection;
-    ULONG peer_pid=0;GetNamedPipeClientProcessId(pipe,&peer_pid);
     for (;;) {
       Res msg;
       connection.Receive(pipe,msg);
@@ -495,11 +568,12 @@ void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
         connection.Reply(pipe,rejected);
         continue;
       }
-      handler(msg,peer_pid,connection,[&connection,pipe](Msg result){connection.Reply(pipe,result);});
+      handler(msg,peer_pid,epoch,false,connection,[&connection,pipe](Msg result){connection.Reply(pipe,result);});
     }
   } catch (...) {
-    _FinalizePipe(pipe);
+    DisconnectNamedPipe(pipe);CloseHandle(pipe);
   }
+  try{handler({},peer_pid,epoch,true,connection,[](Msg){});}catch(...){}
 }
 
 // weasel::Server

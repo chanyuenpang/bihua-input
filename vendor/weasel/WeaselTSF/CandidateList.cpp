@@ -199,7 +199,7 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
-  if(_tsf->MousePanelEnabled()){Show(FALSE);return;}
+  if(_tsf->MousePanelEnabled()||_tsf->ServerCandidateUI()){Show(FALSE);return;}
   if (_ui->style().inline_preedit) {
     _ui->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
   } else {
@@ -365,7 +365,7 @@ void WeaselTSF::_EndUI() {
 }
 
 void WeaselTSF::_ShowUI() {
-  if(_mousePanelEnabled)return;
+  if(_mousePanelEnabled||_serverCandidateUI)return;
   _cand->Show(TRUE);
 }
 

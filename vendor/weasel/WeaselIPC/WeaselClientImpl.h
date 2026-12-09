@@ -32,6 +32,8 @@ class ClientImpl {
   void FocusIn();
   void FocusOut();
   void TrayCommand(UINT menuId);
+  bool TrayCommandResult(UINT menuId);
+  bool HasResponseData() const { return response_ready; }
   bool GetResponseData(ResponseHandler const& handler);
 
  protected:
@@ -45,6 +47,8 @@ class ClientImpl {
 
  private:
   int physical_capability=-1;
+  bool response_ready=false;
+  ULONGLONG retry_after=0;
   UINT session_id;
   std::wstring app_name;
   bool is_ime;

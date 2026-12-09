@@ -43,7 +43,7 @@ STDAPI CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
   if ((pContextComposition->StartComposition(
            ec, pRangeComposition, _pTextService, &pComposition) == S_OK) &&
       (pComposition != NULL)) {
-    _pTextService->_SetComposition(pComposition);
+    _pTextService->_SetComposition(pComposition, _pContext);
 
     /* WORKAROUND:
      *   CUAS does not provide a correct GetTextExt() position unless the
@@ -140,6 +140,8 @@ class CGetTextExtentEditSession : public CEditSession {
                             com_ptr<ITfComposition> pComposition,
                             bool enhancedPosition)
       : CEditSession(pTextService, pContext) {
+    _projection=pTextService->ProjectionSerial();
+    _activation=pTextService->EditActivation();
     _pContextView = pContextView;
     _pComposition = pComposition;
     _enhancedPosition = enhancedPosition;
@@ -152,16 +154,19 @@ class CGetTextExtentEditSession : public CEditSession {
   com_ptr<ITfContextView> _pContextView;
   com_ptr<ITfComposition> _pComposition;
   bool _enhancedPosition;
+  ULONGLONG _projection=0;
+  ULONG _activation=0;
 };
 
 STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
+  if(!_pTextService->CanProject(_pContext,_activation,_projection))return S_FALSE;
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
-  com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
+  com_ptr<ITfRange> pRange;
+  com_ptr<ITfRange> selectedRange;
   RECT rc;
   BOOL fClipped;
-  TF_SELECTION selection;
-  ULONG nSelection;
+  TF_SELECTION selection{};
+  ULONG nSelection=0;
 
   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
                                        (LPVOID*)&pInsertAtSelection)))
@@ -170,12 +175,14 @@ STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
                                      &nSelection)))
     return E_FAIL;
 
+  selectedRange.Attach(selection.range);
+  if(nSelection!=1||!selectedRange)return E_FAIL;
   if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
     pRange->Collapse(ec, TF_ANCHOR_START);
   } else {
     // composition end
     // note: selection.range is always an empty range
-    pRange = selection.range;
+    pRange = selectedRange;
   }
 
   if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
@@ -377,17 +384,6 @@ BOOL WeaselTSF::_InsertText(com_ptr<ITfContext> pContext,
   return TRUE;
 }
 
-void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
-  HRESULT hr;
-
-  _pEditSessionContext = pContext;
-
-  _pEditSessionContext->RequestEditSession(
-      _tfClientId, this, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
-  _async_edit = !!(hr == TF_S_ASYNC);
-  _UpdateCompositionWindow(pContext);
-}
-
 /* Composition State */
 STDAPI WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
                                           ITfComposition* pComposition) {
@@ -403,7 +399,7 @@ STDAPI WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
 void WeaselTSF::_AbortComposition(bool clear) {
   m_client.ClearComposition();
   if (_IsComposing()) {
-    _EndComposition(_pEditSessionContext, clear);
+    _EndComposition(_pCompositionContext, clear);
   }
   _committed = TRUE;
   _cand->Destroy();
@@ -411,10 +407,12 @@ void WeaselTSF::_AbortComposition(bool clear) {
 
 void WeaselTSF::_FinalizeComposition() {
   _pComposition = nullptr;
+  _pCompositionContext = nullptr;
 }
 
-void WeaselTSF::_SetComposition(com_ptr<ITfComposition> pComposition) {
+void WeaselTSF::_SetComposition(com_ptr<ITfComposition> pComposition, com_ptr<ITfContext> context) {
   _pComposition = pComposition;
+  _pCompositionContext = context;
 }
 
 BOOL WeaselTSF::_IsComposing() {

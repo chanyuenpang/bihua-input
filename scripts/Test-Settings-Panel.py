@@ -104,7 +104,8 @@ def main():
         pass
     assert 'bihua_association/half_life_days' not in panel.decode(panel.read(service.paths[0]))['patch']
     active = [path.read_bytes() for path in service.paths]
-    failure = service.preview(settings)
+    # A no-op must do nothing; inject failure into a real settings change.
+    failure = service.preview(dict(settings,font_size=settings['font_size']+1))
     counter = 0
 
     def fail_once():

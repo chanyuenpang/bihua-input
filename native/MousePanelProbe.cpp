@@ -102,5 +102,42 @@ int main(){
     RedrawWindow(panel.window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
   }
   assert(GetForegroundWindow()==foreground);
-  std::cout<<"{\"result\":\"PASS\",\"idle_six_keys_only\":true,\"query_expands_prediction_stays_full_clear_compacts\":true,\"idle_dpi_font_theme_cases\":18,\"click_uses_displayed_lease\":true,\"changed_target_cancels_press\":true,\"changed_candidates_cancels_press\":true,\"disabled_noop\":true,\"no_activation\":true,\"backspace_button\":true,\"rounded_window_region\":true,\"font_spacing_shrink_geometry\":true,\"ordinary_keys_equal_backspace_double\":true,\"five_rows_N1_N3_N9\":true,\"exposure_only_visible_rows\":true,\"absolute_candidate_identity\":true,\"focus_restores_collapsed\":true}";
+  for(int dpi:{96,144,192})for(int size:{8,18}){
+    SendMessageW(panel.window,WM_DPICHANGED,MAKELONG(dpi,dpi),0);
+    style.font_point=size;context={};panel.SetTargetActive(true);
+    panel.Update(true,true,style,context,200,{},9,0,0,false,-1,0,true,false,true);pump();
+    assert(!IsWindowVisible(panel.window));
+    context.preedit.str=L"一丨";
+    panel.Update(true,true,style,context,201,{L"一",L"三",L"二"},9,0,0,false,-1,0,true,false,true);pump();
+    assert(IsWindowVisible(panel.window)&&!hidden(55)&&!hidden(8));
+    for(int id:{0,1,2,3,4,5,17})assert(hidden(id));
+    HRGN rounded=CreateRectRgn(0,0,0,0);assert(GetWindowRgn(panel.window,rounded)!=ERROR&&!PtInRegion(rounded,0,0));DeleteObject(rounded);
+    for(bool keyboardOnly:{false,true}){
+      context.preedit.str=L"一丨";
+      panel.Update(true,true,style,context,201,{L"一",L"三",L"二"},9,0,0,false,-1,0,true,false,keyboardOnly);pump();
+      RECT shortRect{};GetWindowRect(panel.window,&shortRect);
+      auto longInput=std::wstring(500,L'一')+L"丿丶乙";
+      context.preedit.str=longInput;
+      panel.Update(true,true,style,context,201,{L"一",L"三",L"二"},9,0,0,false,-1,0,true,false,keyboardOnly);pump();
+      RECT longRect{};GetWindowRect(panel.window,&longRect);
+      assert(longRect.right-longRect.left==shortRect.right-shortRect.left);
+      auto chip=panel.PreeditRect();HDC dc=GetDC(panel.window);
+      auto font=CreateFontW(-MulDiv((std::max)(8,size-2),dpi,72),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,style.font_face.empty()?L"Microsoft YaHei UI":style.font_face.c_str());
+      auto old=SelectObject(dc,font);int available=chip.right-chip.left-MulDiv(16,dpi,96);
+      assert(BihuaMousePanel::FitPreedit(dc,L"一丨",available)==L"一丨");
+      auto tail=BihuaMousePanel::FitPreedit(dc,longInput,available);
+      assert(tail.front()==L'…'&&tail.substr(tail.size()-3)==L"丿丶乙");
+      SIZE measured{};GetTextExtentPoint32W(dc,tail.c_str(),static_cast<int>(tail.size()),&measured);assert(measured.cx<=available);
+      std::wstring boundary=L"一丨丿丶乙";GetTextExtentPoint32W(dc,boundary.c_str(),static_cast<int>(boundary.size()),&measured);
+      assert(BihuaMousePanel::FitPreedit(dc,boundary,measured.cx)==boundary);
+      auto clipped=BihuaMousePanel::FitPreedit(dc,boundary,measured.cx-1);
+      assert(clipped.front()==L'…'&&clipped.back()==L'乙');
+      SelectObject(dc,old);DeleteObject(font);ReleaseDC(panel.window,dc);
+    }
+    // Empty preedit still shows symbols. A lost writable focus hides it.
+    context={};panel.Update(true,true,style,context,202,{L"，",L"。"},9,0,0,false,-1,0,true,false,true);pump();
+    assert(IsWindowVisible(panel.window)&&!hidden(8));
+    panel.SetTargetActive(false);pump();assert(!IsWindowVisible(panel.window));
+  }
+  std::cout<<"{\"result\":\"PASS\",\"idle_six_keys_only\":true,\"query_expands_prediction_stays_full_clear_compacts\":true,\"idle_dpi_font_theme_cases\":18,\"bounded_preedit_mode_dpi_font_cases\":12,\"leading_ellipsis_keeps_latest\":true,\"short_and_exact_fit_no_ellipsis\":true,\"click_uses_displayed_lease\":true,\"changed_target_cancels_press\":true,\"changed_candidates_cancels_press\":true,\"disabled_noop\":true,\"no_activation\":true,\"backspace_button\":true,\"rounded_window_region\":true,\"font_spacing_shrink_geometry\":true,\"ordinary_keys_equal_backspace_double\":true,\"five_rows_N1_N3_N9\":true,\"exposure_only_visible_rows\":true,\"absolute_candidate_identity\":true,\"focus_restores_collapsed\":true}";
 }

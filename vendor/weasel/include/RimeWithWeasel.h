@@ -13,6 +13,7 @@
 #include <BihuaNumLock.h>
 #include <mutex>
 #include <atomic>
+#include <BihuaAssociationWriter.h>
 
 struct CaseInsensitiveCompare {
   bool operator()(const std::string& str1, const std::string& str2) const {
@@ -37,12 +38,15 @@ struct SessionStatus {
   RimeStatus status;
   bool __synced;
   RimeSessionId session_id;
+  uint64_t settings_revision=0;
 };
 typedef std::map<DWORD, SessionStatus> SessionStatusMap;
 typedef DWORD WeaselSessionId;
 class RimeWithWeaselHandler : public weasel::RequestHandler {
  public:
-  RimeWithWeaselHandler(weasel::UI* ui);
+  RimeWithWeaselHandler(weasel::UI* ui,std::filesystem::path probe_user={},std::filesystem::path probe_shared={});
+  static int VerifySettingsRuntime(const std::filesystem::path& shared,const std::filesystem::path& user,const std::filesystem::path& stage,const std::filesystem::path& report);
+  static int VerifyAssociationRuntime(const std::filesystem::path& shared,const std::filesystem::path& user,const std::filesystem::path& report);
   virtual ~RimeWithWeaselHandler();
   bool ActivateBihua();
   virtual void Initialize();
@@ -75,7 +79,26 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   void OnUpdateUI(std::function<void()> const& cb);
 
  private:
+  void _InitializeAssociation(RimeSessionId session);
+  void _PublishAssociation(RimeSessionId session);
+  void _DrainAssociation(RimeSessionId session);
+  BihuaAssociationWriter m_association_writer;
+  bool m_association_writer_started=false;
+  std::string m_association_error;
+  RimeSessionId m_association_anchor=0;
+  std::filesystem::path m_probe_user,m_probe_shared;
+  std::filesystem::path _UserDataPath()const{return m_probe_user.empty()?WeaselUserDataPath():m_probe_user;}
+  std::filesystem::path _SharedDataPath()const{return m_probe_shared.empty()?WeaselSharedDataPath():m_probe_shared;}
   virtual DWORD PhysicalKeyEvent(const BihuaPhysicalEventV1& event,DWORD session,EatLine eat,bool query) override;
+  virtual DWORD SettingsCommand(WEASEL_IPC_COMMAND command,DWORD token,DWORD owner,const BihuaSettingsRequest* request,EatLine eat) override;
+  void _ApplyRuntimeSettings(DWORD session);
+  void _LoadRuntimeSettingsCold();
+  bool _RecoverSettingsFiles();
+  uint64_t m_settings_revision=0;
+  std::string m_settings_source_hash,m_settings_projection;
+  DWORD m_settings_token=0;
+  DWORD m_settings_last_token=0,m_settings_last_owner=0;
+  std::map<DWORD,BihuaPreparedSettings> m_settings_pending;
   std::map<DWORD,std::array<bool,1024>> m_physical_keys;
   bool _KeyboardTargetValid();
   void _Setup();
@@ -83,8 +106,8 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   void _MouseDisplayed(DWORD generation,uint64_t revision,int first,int count);
   void _BeforeMouseMutation(DWORD session);
   void _UpdateNumLock();
-  bool _KeypadNavigate(const weasel::KeyEvent& key,DWORD session,EatLine eat);
-  bool m_keypad_previous=true,m_keypad_next=true;
+  bool _CandidateNavigate(const weasel::KeyEvent& key,DWORD session,EatLine eat);
+  bool m_keypad_previous=true,m_keypad_next=true,m_keypad_center_start=false;
   BihuaNumLockGuard m_numlock;
   BihuaPersonalKeyMap m_keyboard_bindings;
   bool _QueueKeyboardAction(int action,uint32_t generation);

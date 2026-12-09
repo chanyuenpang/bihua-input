@@ -113,7 +113,8 @@ function M.key(key,ctx)
   if not env then return nil end
   if ctx:get_option('ascii_mode') then M.cancel(ctx);return nil end
   if key:ctrl() or key:alt() or key:super() then return env.symbol_phase=='active' and 0 or nil end
-  if key.keycode==0xff7f and (env.engine.schema.config:get_string('bihua_keys/symbol_toggle') or 'Num_Lock')=='Num_Lock' then
+  local runtime=require('bihua_runtime_settings').current(ctx)
+  if key.keycode==0xff7f and (runtime and runtime.symbol_toggle or env.engine.schema.config:get_string('bihua_keys/symbol_toggle') or 'Num_Lock')=='Num_Lock' then
     if not key:release() then M.toggle(ctx) end
     return 1
   end
@@ -136,7 +137,12 @@ function M.key(key,ctx)
     return 1
   end
   local delta=({[0xffaf]=-1,[0xffaa]=1,[0xff51]=-1,[0xff53]=1,[0xff52]=-1,[0xff54]=1})[code]
-  local paging=env.symbol_page_keys[key:repr()] or ({[0xffad]=-1,[0xffab]=1,[0xff55]=-1,[0xff56]=1})[code]
+  local paging_keys=env.symbol_page_keys
+  if runtime then
+    paging_keys={}
+    for _,row in ipairs(runtime.paging) do paging_keys[KeyEvent(row[1]):repr()]=row[2]=='Page_Up' and -1 or 1 end
+  end
+  local paging=paging_keys[key:repr()] or ({[0xffad]=-1,[0xffab]=1,[0xff55]=-1,[0xff56]=1})[code]
   local target=delta and index+delta or paging and (math.floor(index/size)+paging)*size
   if target and target>=0 and segment.menu:get_candidate_at(target) then segment.selected_index=target end
   return 1

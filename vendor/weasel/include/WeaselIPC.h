@@ -7,6 +7,7 @@
 #include <memory>
 #include <KeyEvent.h>
 #include <BihuaPhysicalKey.h>
+#include <BihuaRuntimeSettings.h>
 
 #define WEASEL_IPC_WINDOW L"WeaselIPCWindow_1.0"
 #define WEASEL_IPC_PIPE_NAME L"WeaselNamedPipe"
@@ -46,6 +47,11 @@ enum WEASEL_IPC_COMMAND {
   WEASEL_IPC_PHYSICAL_CAPABILITY,
   WEASEL_IPC_PHYSICAL_KEY,
   WEASEL_IPC_PHYSICAL_QUERY,
+  WEASEL_IPC_SET_ASCII_MODE,
+  WEASEL_IPC_SETTINGS_PREPARE = WM_APP + 40,
+  WEASEL_IPC_SETTINGS_COMMIT,
+  WEASEL_IPC_SETTINGS_ABORT,
+  WEASEL_IPC_SETTINGS_QUERY,
   WEASEL_IPC_LAST_COMMAND
 };
 
@@ -78,6 +84,7 @@ struct RequestHandler {
     return FALSE;
   }
   virtual DWORD PhysicalKeyEvent(const BihuaPhysicalEventV1& event,DWORD session,EatLine eat,bool query){return 0;}
+  virtual DWORD SettingsCommand(WEASEL_IPC_COMMAND command,DWORD token,DWORD owner,const BihuaSettingsRequest* request,EatLine eat){return 0;}
   virtual void CommitComposition(DWORD session_id) {}
   virtual void ClearComposition(DWORD session_id) {}
   virtual void SelectCandidateOnCurrentPage(size_t index, DWORD session_id) {}
@@ -117,6 +124,7 @@ class ServerImpl;
 
 class Client {
  public:
+  bool SetAsciiMode(bool ascii);
   Client();
   virtual ~Client();
 
@@ -167,7 +175,9 @@ class Client {
   void FocusOut();
   // 托盤菜單
   void TrayCommand(UINT menuId);
+  bool TrayCommandResult(UINT menuId);
   // 读取server返回的数据
+  bool HasResponseData() const;
   bool GetResponseData(ResponseHandler handler);
 
  private:

@@ -73,7 +73,7 @@ def main():
         for index in range(1,10):
             before=query('h');toggle();press(0xffb0+index)
             assert committed()==symbols[index-1] and state()['preedit']==before['preedit'],(index,state())
-        for confirmation in (0xffb0,0x20,0xff0d,0xff8d):
+        for confirmation in (0xffb0,0x20):
             before=query('h');toggle();press(0xffaa);press(confirmation)
             assert committed()=='。' and state()['preedit']==before['preedit'],(confirmation,state())
         before=query('h');toggle();option(session,b'ascii_mode',1)

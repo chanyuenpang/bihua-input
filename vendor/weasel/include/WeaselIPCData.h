@@ -187,10 +187,11 @@ struct Status {
 
 // 用於向前端告知設置信息
 struct Config {
+  bool server_candidate_ui = false;
   bool mouse_selection_enabled = false;
   bool mouse_panel_enabled = false;
   Config() : inline_preedit(false) {}
-  void reset() { inline_preedit = false; mouse_panel_enabled = false; mouse_selection_enabled = false; }
+  void reset() { inline_preedit = false; mouse_panel_enabled = false; mouse_selection_enabled = false; server_candidate_ui = false; }
   bool inline_preedit;
 };
 

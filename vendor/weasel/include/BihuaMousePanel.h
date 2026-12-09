@@ -17,11 +17,39 @@
 class BihuaMousePanel {
  public:
   HWND window = nullptr;
+  RECT PreeditRect() const { return preedit; }
+  static std::wstring FitPreedit(HDC dc,const std::wstring& input,int available){
+    if(available<=0)return L"";
+    SIZE measured{};
+    GetTextExtentPoint32W(dc,input.c_str(),static_cast<int>(input.size()),&measured);
+    if(measured.cx<=available)return input;
+    SIZE ellipsis{};GetTextExtentPoint32W(dc,L"…",1,&ellipsis);
+    if(ellipsis.cx>available)return L"";
+    std::vector<size_t> boundaries{0};
+    for(size_t i=0;i<input.size();){
+      ++i;
+      if(i<input.size() && input[i]>=0xdc00 && input[i]<=0xdfff)++i;
+      boundaries.push_back(i);
+    }
+    size_t low=1,high=boundaries.size()-1;
+    while(low<high){
+      auto middle=(low+high)/2,begin=boundaries[middle];
+      GetTextExtentPoint32W(dc,input.c_str()+begin,static_cast<int>(input.size()-begin),&measured);
+      if(measured.cx+ellipsis.cx<=available)high=middle;else low=middle+1;
+    }
+    return L"…"+input.substr(boundaries[low]);
+  }
   // Geometry IDs stay local. Candidate identity is an absolute Rime index.
   std::function<void(int, int, uint32_t, uint64_t, uint64_t)> clicked;
   std::function<void(uint32_t, uint64_t, int, int)> displayed;
   std::function<bool()> target_valid;
   std::function<void()> personal_started;
+  std::function<void(const KBDLLHOOKSTRUCT&,uint64_t)> numlock_pressed;
+  using NumLockEvent=std::pair<KBDLLHOOKSTRUCT,uint64_t>;
+  void PostNumLock(const KBDLLHOOKSTRUCT& key,uint64_t lease){
+    auto event=std::make_unique<NumLockEvent>(key,lease);
+    if(window&&PostMessageW(window,WM_APP+55,0,reinterpret_cast<LPARAM>(event.get())))event.release();
+  }
   bool PersonalDraft(){std::lock_guard<std::mutex> lock(mutex);return recorder.view==BihuaPersonalRecorder::Draft;}
   void ConfigurePersonalKeys(const BihuaPersonalKeyMap& map){
     capture.Pause();std::lock_guard<std::mutex> lock(mutex);personal_keys=map;
@@ -78,10 +106,12 @@ class BihuaMousePanel {
               const std::vector<std::wstring>& projection = {}, int pageSize = 9,
               int first = 0, uint64_t semantic = 0, bool opened = false,
               int cursor = -1, uint64_t view = 0, bool stroke_info = true,
-              bool hasMore = false) {
+              bool hasMore = false, bool keyboardOnly = false) {
     {
       std::lock_guard<std::mutex> lock(mutex);
       enabled = show;
+      transient = keyboardOnly;
+      if(transient&&recorder.view!=BihuaPersonalRecorder::Normal)recorder.Cancel();
       if(!show)capture.Pause();
       usable = ready;
       style = sty;
@@ -183,6 +213,7 @@ class BihuaMousePanel {
   }
 
  private:
+  bool transient=false;
   static constexpr int strokeInset = 8;
   std::mutex mutex;
   BihuaPersonalKeyMap personal_keys;
@@ -324,7 +355,7 @@ class BihuaMousePanel {
     }
     const bool compact = ctx.preedit.str.empty() && candidates.empty();
     buttons[statusId]={px(pad),px(pad),px(pad+buttonWidth),px(pad+rowHeight)};
-    for (int slot = 0; slot < (compact ? 6 : 7); ++slot) {
+    for (int slot = 0; !transient && slot < (compact ? 6 : 7); ++slot) {
       if (slot == 6) x += strokeInset;
       if (slot == 6) x += toolGap;
       int id = slot == 6 ? 17 : slot;
@@ -334,8 +365,8 @@ class BihuaMousePanel {
     }
     // Only the two outside edges grow. Keep every core key and icon center
     // unchanged; the extra space also belongs to that end key's hover/hit box.
-    buttons[0].left -= px(strokeInset);
-    buttons[5].right += px(strokeInset);
+    if(!transient){buttons[0].left -= px(strokeInset);buttons[5].right += px(strokeInset);}
+    else x=pad+buttonWidth+toolGap;
     if (compact) {
       // An idle panel is just the six stroke keys. No invisible hit targets,
       // reserved candidate row, paging, Backspace, or expand control remain.
@@ -390,6 +421,7 @@ class BihuaMousePanel {
       buttons[edgeId] = {px(width-pad-buttonWidth),px(y),px(width-pad),px(y+rowHeight)};
     if(expanded&&more)
       buttons[7]={px(width-pad-buttonWidth),px(y+4*(rowHeight+4)),px(width-pad),px(y+4*(rowHeight+4)+rowHeight)};
+    if (transient) width = (std::min)(width, static_cast<int>((work.right-work.left)/scale)-16);
     // Use all space left by the candidate row rather than a narrow fixed chip.
     preedit = {px(toolsRight + toolGap * 2), px(pad), px(width - pad),
                px(pad + rowHeight)};
@@ -426,7 +458,7 @@ class BihuaMousePanel {
       if(id==58||id==17)return !recorder.code.empty();
       return recorder.view==BihuaPersonalRecorder::Draft&&id>=0&&id<5&&recorder.code.size()<52;
     }
-    if (id == statusId) return mode_available;
+    if (id == statusId) return mode_available&&!transient;
     if (!targetVisible || !usable) return false;
     if (id == 6) return expanded&&base>0;
     if (id == 7) return expanded&&more;
@@ -450,13 +482,19 @@ class BihuaMousePanel {
       return DefWindowProcW(hwnd,message,wp,lp);
     }
     if (message == WM_CLOSE) return 0;
+    if(message==WM_APP+55){
+      std::unique_ptr<NumLockEvent> event(reinterpret_cast<NumLockEvent*>(lp));
+      if(self->numlock_pressed)self->numlock_pressed(event->first,event->second);
+      return 0;
+    }
     if (message == WM_APP + 42) {
       bool show,cancel;
       std::wstring caption = L"笔画鼠标输入\n";
       {
         std::lock_guard<std::mutex> lock(self->mutex);
         self->Layout();
-        show = self->enabled && self->profileVisible && !self->suppressed;
+        show = self->enabled && self->profileVisible && !self->suppressed &&
+            (!self->transient||(self->targetVisible&&(!self->ctx.preedit.str.empty()||!self->candidates.empty())));
         cancel=!show||(self->gesture!=PointerGesture::Idle&&self->pressed_revision!=self->revision);
         caption += self->ctx.preedit.str + L"\n";
         if(self->recorder.view!=BihuaPersonalRecorder::Normal){
@@ -478,7 +516,7 @@ class BihuaMousePanel {
       InvalidateRect(hwnd, nullptr, FALSE);
       // Clipboard changes while hidden/composing remain pending. Reconsider
       // the current sequence only when this event makes the panel available.
-      if(show)PostMessageW(hwnd,WM_CLIPBOARDUPDATE,0,0);
+      if(show&&!self->transient)PostMessageW(hwnd,WM_CLIPBOARDUPDATE,0,0);
       return 0;
     }
     if(message==WM_APP+44){
@@ -490,6 +528,7 @@ class BihuaMousePanel {
     if(message==WM_APP+51)return self->capture.active?1:0;
     if(message==WM_APP+52)return static_cast<LRESULT>(self->capture_serial);
     if(message==WM_APP+53)return self->personal_keys.valid?1:0;
+    if(message==WM_APP+54){std::lock_guard<std::mutex> lock(self->mutex);return (self->transient?1:0)|(!self->ctx.preedit.str.empty()?2:0)|(!self->candidates.empty()?4:0);}
     if(message==BihuaPersonalKeyCapture::ActionMessage){
       if(wp!=self->capture_serial)return 0;
       {
@@ -710,6 +749,7 @@ class BihuaMousePanel {
       return 0;
     }
     if (message == WM_DESTROY) {
+      MSG pending{};while(PeekMessageW(&pending,hwnd,WM_APP+55,WM_APP+55,PM_REMOVE))delete reinterpret_cast<NumLockEvent*>(pending.lParam);
       self->capture.Stop();
       RemoveClipboardFormatListener(hwnd);KillTimer(hwnd,3);
       KillTimer(hwnd, 1);
@@ -729,7 +769,7 @@ class BihuaMousePanel {
     auto sequence=GetClipboardSequenceNumber();
     if(!sequence||sequence==clipboard_sequence)return;
     {std::lock_guard<std::mutex> lock(mutex);
-      if(!enabled||!profileVisible||suppressed||!recorder.clipboard||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
+      if(transient||!enabled||!profileVisible||suppressed||!recorder.clipboard||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
       if(recorder.view==BihuaPersonalRecorder::Draft){clipboard_sequence=sequence;return;}}
     if(!OpenClipboard(window)){
       if(clipboard_retry<3){const UINT waits[]={50,100,200};SetTimer(window,3,waits[clipboard_retry++],nullptr);}return;
@@ -1100,27 +1140,9 @@ class BihuaMousePanel {
       RECT r = preedit;
       r.left += px(8);
       r.right -= px(8);
-      auto value = ctx.preedit.str;
-      SIZE textSize{}, ellipsis{};
-      GetTextExtentPoint32W(dc, value.c_str(), static_cast<int>(value.size()),
-                            &textSize);
-      if (textSize.cx > r.right - r.left) {
-        GetTextExtentPoint32W(dc, L"…", 1, &ellipsis);
-        size_t begin = 0;
-        do {
-          ++begin;
-          if (begin < value.size() && value[begin] >= 0xdc00 &&
-              value[begin] <= 0xdfff)
-            ++begin;
-          GetTextExtentPoint32W(dc, value.c_str() + begin,
-                                static_cast<int>(value.size() - begin),
-                                &textSize);
-        } while (begin < value.size() &&
-                 textSize.cx + ellipsis.cx > r.right - r.left);
-        value = L"…" + value.substr(begin);
-      }
+      auto value = FitPreedit(dc, ctx.preedit.str, r.right-r.left);
       draw(value, r, Blend(background, ink, 55),
-           DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+           (transient ? DT_LEFT : DT_RIGHT) | DT_VCENTER | DT_SINGLELINE);
       SelectObject(dc, font);
       DeleteObject(previewFont);
     }
