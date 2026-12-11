@@ -92,8 +92,10 @@ int wmain(int argc,wchar_t**argv){
   panel.SetProfileActive(false);pump();copy(panel.window,L"国");assert(state()==0&&!IsWindowVisible(panel.window));
   if(data)GlobalFree(data);
   std::cout<<"PASS: no-focus compact, exact-Han clipboard listener, draft/save/overwrite, TSF offer, no Rime actions, drag, hide/restore, entry from a hidden panel with the option\n";
-  // The sandbox key of this run is removed; nothing of it is left behind.
+  // The sandbox key of this run is removed together with its empty parent;
+  // nothing of it is left behind.
   RegOverridePredefKey(HKEY_CURRENT_USER,nullptr);
   RegDeleteTreeW(sandbox,nullptr);RegCloseKey(sandbox);
   RegDeleteKeyW(HKEY_CURRENT_USER,key.c_str());
+  RegDeleteKeyW(HKEY_CURRENT_USER,L"Software\\BihuaInputMethodTests");
 }

@@ -200,6 +200,23 @@ class BihuaMousePanel {
     }
     if (window) PostMessageW(window, WM_APP + 42, 0, 0);
   }
+  // bihua_mouse/auto_hide: an entry to a personal stroke order that nobody
+  // has entered yet is taken back when the user moves on to another program;
+  // one that is being filled in stays until it is saved or cancelled. The
+  // backend names the program in the foreground on every heartbeat; 0 means
+  // it cannot tell, which is no move. Without the option the entry stays, as
+  // it always did.
+  void ObserveForeground(uint64_t program) {
+    bool taken=false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if(!program||program==foreground_program)return;
+      taken=foreground_program&&follows_foreground&&recorder.view==BihuaPersonalRecorder::Offer&&!recorder.busy;
+      foreground_program=program;
+      if(taken){recorder.Cancel();++revision;pressed=hovered=-1;}
+    }
+    if(taken&&window)PostMessageW(window,WM_APP+42,0,0);
+  }
   RECT ButtonRect(int id) {
     std::lock_guard<std::mutex> lock(mutex);
     return id >= 0 && id < static_cast<int>(buttons.size()) ? buttons[id] : RECT{};
@@ -253,6 +270,7 @@ class BihuaMousePanel {
   bool enabled = false, usable = false, profileVisible = false, targetVisible = false;
   bool suppressed = false;
   bool follows_foreground = false;
+  uint64_t foreground_program = 0;
   enum class PointerGesture { Idle, PendingPress, Dragging };
   PointerGesture gesture = PointerGesture::Idle;
   double scale = 1;

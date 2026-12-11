@@ -2,8 +2,9 @@
 // the mouse panel while this input method is out of use: the option off, the
 // option on from a start of the backend together with the frontend events that
 // reveal the panel, the rule that keeps the panel only while a text field of
-// the program in the foreground has the focus, and the entry to a personal
-// stroke order that a copied character opens wherever the panel is hidden. The
+// the program in the foreground has the focus, the entry to a personal stroke
+// order that a copied character opens wherever the panel is hidden, and the
+// taking back of that entry when the user moves on to another program. The
 // option switched while the backend runs is checked too. The clipboard is a
 // private provider, so the clipboard of the user is neither read nor replaced.
 // Shows panel windows, so it belongs on a desktop of its own.
@@ -59,6 +60,9 @@ int main(){
   // The caption of the panel names the draft and the strokes entered so far.
   auto entered=[&](const wchar_t* code){wchar_t caption[512]{};GetWindowTextW(panel.window,caption,512);
     return std::wstring(caption).find(code)!=std::wstring::npos;};
+  // What the backend tells the panel on every heartbeat: the program in the
+  // foreground, or 0 when it cannot tell.
+  auto place=[&](uint64_t program){panel.ObserveForeground(program);pump();};
 
   // What the backend does with the events of a frontend. A new client
   // registers as active. At logon the system loads this input method into
@@ -249,10 +253,41 @@ int main(){
   focus_in(true,true);assert(visible()&&view()==BihuaPersonalRecorder::Offer);
   click(57);assert(view()==BihuaPersonalRecorder::Normal&&visible());
 
+  // An entry that nobody has entered yet is taken back when the user moves on
+  // to another program. The same program again, or a heartbeat that cannot
+  // tell, changes nothing. Coming back does not bring the entry back; copying
+  // again does.
+  focus_out();active(session(20,21,true)==7);assert(!visible());
+  place(31);copy(L"风");assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  place(31);place(0);assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  place(32);assert(view()==BihuaPersonalRecorder::Normal&&!visible());
+  place(31);assert(!visible());
+  copy(L"风");assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  // One that is being filled in stays in the other program, and its keys keep
+  // working there. It is left by hand, and the panel is hidden again.
+  click(56);assert(view()==BihuaPersonalRecorder::Draft);
+  place(32);assert(visible()&&view()==BihuaPersonalRecorder::Draft);
+  click(3);click(4);assert(entered(L"个人笔顺 风 45"));
+  place(31);assert(entered(L"个人笔顺 风 45"));
+  click(57);assert(view()==BihuaPersonalRecorder::Normal&&!visible());
+  // The same from a panel that is on screen: the entry goes with the move, and
+  // the panel hides as it always did when its window is left. Back in the
+  // window there is no entry until a character is copied again.
+  switch_in();assert(visible());
+  copy(L"雨");assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  place(34);assert(view()==BihuaPersonalRecorder::Normal&&visible());
+  focus_out();active(session(20,21,true)==7);assert(!visible());
+  active(session(10,11,true)==7);focus_in(true,true);assert(visible()&&view()==BihuaPersonalRecorder::Normal);
+  copy(L"雨");assert(view()==BihuaPersonalRecorder::Offer);
+  click(57);assert(view()==BihuaPersonalRecorder::Normal&&visible());
+
   // Without the option nothing changed: the bar stays in a program without a
-  // focused text field, and the entry opens while the panel is on screen.
+  // focused text field, and the entry opens while the panel is on screen and
+  // stays when the user moves on.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,false);register_client();focus_out();assert(visible());
-  copy(L"国");assert(view()==BihuaPersonalRecorder::Offer&&visible());click(57);assert(visible());
+  copy(L"国");assert(view()==BihuaPersonalRecorder::Offer&&visible());
+  place(35);assert(view()==BihuaPersonalRecorder::Offer&&visible());
+  click(57);assert(visible());
   // While that panel is off screen, with no profile of this input method
   // active, a copy is taken only when the panel is shown again.
   active(false);assert(!visible());
@@ -276,5 +311,8 @@ int main(){
     <<",\"focus_lost_inside_the_program_hides\":true,\"focus_back_inside_the_program_shows\":true,\"english_state_hides\":true,\"option_off_keeps_bar_without_focus\":true"
     <<",\"copy_opens_entry_on_desktop\":true,\"entry_stroke_keys_work\":true,\"entry_left_hides_again\":true,\"selection_opens_entry_where_hidden\":true"
     <<",\"copy_opens_entry_from_a_start\":true,\"copy_opens_entry_without_focus\":true,\"entry_kept_when_focus_returns\":true"
-    <<",\"option_off_entry_needs_the_panel_on_screen\":true,\"resident_panel_off_has_no_entry\":true}\n";
+    <<",\"option_off_entry_needs_the_panel_on_screen\":true,\"resident_panel_off_has_no_entry\":true"
+    <<",\"offer_kept_in_the_same_program\":true,\"offer_kept_when_the_place_is_unknown\":true,\"offer_taken_back_in_another_program\":true"
+    <<",\"offer_comes_back_only_by_copying_again\":true,\"draft_kept_in_another_program\":true,\"offer_taken_back_from_a_shown_panel\":true"
+    <<",\"option_off_keeps_the_entry_in_another_program\":true}\n";
 }

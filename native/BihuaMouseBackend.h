@@ -51,6 +51,12 @@ bool RimeWithWeaselHandler::_MouseHeartbeat() {
   if(!m_mouse_panel)return false;
   _UpdateNumLock();
   m_mouse_panel->SetProfileActive(_MouseProfileVisible());
+  // With bihua_mouse/auto_hide the panel takes an entry to a personal stroke
+  // order that was not entered yet back when the user moves on to another
+  // program, so it is told the program in the foreground on every heartbeat.
+  // 0: the lock screen or no foreground window, which is no move.
+  DWORD owner=0;if(BihuaUserDesktop())BihuaInputThread(&owner);
+  m_mouse_panel->ObserveForeground(owner);
   auto mode_session=_MouseProfileSession();auto mode=m_mouse_profiles.find(mode_session);
   m_mouse_panel->SetModeAvailable(mode_session!=0);
   if(mode!=m_mouse_profiles.end())m_mouse_panel->SetKeyboardMode(mode->second.mode);
