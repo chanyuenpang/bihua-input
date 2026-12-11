@@ -12,7 +12,7 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "Bihua Input Method Setup\0"
    VALUE "ProductName", "Bihua Input Method\0"
-   VALUE "FileVersion", "0.6.49\0"
+   VALUE "FileVersion", "0.6.50\0"
   END
  END
  BLOCK "VarFileInfo"
