@@ -355,10 +355,10 @@ class Window:
         self.checkbox('stroke_info','长按候选显示笔画',200,'mouse',246,600)
         self.checkbox('copy_stroke','复制单字时显示自定义笔顺入口',250,'mouse',246,600)
         self.checkbox('selection_stroke','选中单字时显示入口（支持 TSF 的文本控件）',300,'mouse',246,650)
-        self.label('Shift 切换中英文；英文状态下 Caps Lock 切换 a / A。',246,372,650,page='mouse')
+        self.label('Shift 切换中英文；英文状态下 Caps Lock 切换 a / A。',246,348,650,page='mouse')
         # Shown only together with the hiding option, see panel_options.
-        self.auto_hide_hint=self.label('自动隐藏时，切到本输入法或点进可输入的位置，面板出现；失去输入焦点或切走后隐藏。\n复制单个汉字时，面板带自定义笔顺入口出现，取消或保存后隐藏。',246,444,650,52,page='mouse')
-        self.label('Enter 使用软件原有功能；程序内失去输入焦点时，自动隐藏就隐藏，否则留极简栏。',246,414,650,page='mouse')
+        self.auto_hide_hint=self.label('自动隐藏时，切到本输入法或点进可输入的位置，面板出现；失去输入焦点或切走后隐藏。\n复制单个汉字时，面板带自定义笔顺入口出现，取消或保存后隐藏。\n英文状态面板隐藏，按 Shift 或 Caps Lock 切回中文。',246,414,650,72,page='mouse')
+        self.label('Enter 使用软件原有功能；程序内失去输入焦点时，自动隐藏就隐藏，否则留极简栏。',246,386,650,page='mouse')
         self.label('更新输入法后，已打开的软件需重新打开后生效。',246,498,650,page='mouse')
         self.label('点击键帽修改按键',635,78,280,page='keys')
         self.label('笔画 / 功能',238,124,140,page='keys')
