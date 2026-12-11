@@ -70,6 +70,30 @@ int wmain(int argc,wchar_t**argv){
   copy(panel.window,L"星");assert(state()==1);RedrawWindow(panel.window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
   assert(exposures==before_exposures); // Hidden predictions are never exposed or trained.
   click(57);assert(state()==0);
+  // With the option that hides the panel while this input method is out of use,
+  // a copied character opens the entry where the panel is hidden, also on the
+  // desktop and from a start of the backend. The draft is saved from there and
+  // the panel hides again.
+  BihuaMouseVisibility visibility;visibility.Load(panel,true);panel.Update(true,false,style,{},3);
+  panel.SetTargetActive(false);panel.SetProfileActive(false);pump();assert(!IsWindowVisible(panel.window));
+  copy(panel.window,L"龙");assert(IsWindowVisible(panel.window)&&state()==1);
+  click(56);click(1);click(2);click(58);
+  for(int i=0;i<120&&state()!=0;++i){Sleep(50);SendMessageW(panel.window,WM_TIMER,1,0);pump();}
+  assert(state()==0&&!IsWindowVisible(panel.window));
+  file.open(user/L"bihua_personal_strokes.tsv");content.assign((std::istreambuf_iterator<char>(file)),{});file.close();
+  assert(content.find("\xe9\xbe\x99\tsp\n")!=std::string::npos);
+  // A draft is kept while the user comes back to a window of this input method.
+  // Leaving it there hides the panel again until a text field has the focus.
+  copy(panel.window,L"虎");click(56);click(0);
+  panel.SetProfileActive(true);pump();assert(state()==2&&IsWindowVisible(panel.window));
+  click(57);assert(state()==0&&!IsWindowVisible(panel.window));
+  // Without the option the entry needs the panel on screen, as it always was.
+  visibility.Load(panel,false);pump();assert(IsWindowVisible(panel.window));
+  panel.SetProfileActive(false);pump();copy(panel.window,L"国");assert(state()==0&&!IsWindowVisible(panel.window));
   if(data)GlobalFree(data);
-  std::cout<<"PASS: no-focus compact, exact-Han clipboard listener, draft/save/overwrite, TSF offer, no Rime actions, drag, hide/restore\n";
+  std::cout<<"PASS: no-focus compact, exact-Han clipboard listener, draft/save/overwrite, TSF offer, no Rime actions, drag, hide/restore, entry from a hidden panel with the option\n";
+  // The sandbox key of this run is removed; nothing of it is left behind.
+  RegOverridePredefKey(HKEY_CURRENT_USER,nullptr);
+  RegDeleteTreeW(sandbox,nullptr);RegCloseKey(sandbox);
+  RegDeleteKeyW(HKEY_CURRENT_USER,key.c_str());
 }

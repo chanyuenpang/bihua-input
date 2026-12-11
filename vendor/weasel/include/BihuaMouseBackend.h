@@ -24,8 +24,9 @@ DWORD RimeWithWeaselHandler::_MouseProfileSession() {
   if(!BihuaUserDesktop())return 0;
   DWORD pid=0;DWORD thread=BihuaInputThread(&pid);
   // The option that hides the panel while this input method is out of use shows
-  // it only while the program in the foreground has this input method. Without
-  // the option the bar of the last live active profile is kept, as it always was.
+  // it only while the program in the foreground has this input method; the panel
+  // itself keeps it hidden until a text field has the focus. Without the option
+  // the bar of the last live active profile is kept, as it always was.
   return BihuaMouseForegroundSession(m_mouse_profiles,m_mouse_targets,m_mouse_mode_session,pid,thread,
                                      !m_mouse_visibility.FollowsForeground());
 }

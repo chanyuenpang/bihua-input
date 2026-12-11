@@ -1,26 +1,64 @@
 // Verifies the visibility of the real panel window with the option that hides
 // the mouse panel while this input method is out of use: the option off, the
 // option on from a start of the backend together with the frontend events that
-// reveal the panel, the option switched while the backend runs, and the rule
-// that keeps the panel only while the program in the foreground has this input
-// method. Shows panel windows, so it belongs on a desktop of its own.
+// reveal the panel, the rule that keeps the panel only while a text field of
+// the program in the foreground has the focus, and the entry to a personal
+// stroke order that a copied character opens wherever the panel is hidden. The
+// option switched while the backend runs is checked too. The clipboard is a
+// private provider, so the clipboard of the user is neither read nor replaced.
+// Shows panel windows, so it belongs on a desktop of its own.
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
 #include <cassert>
+#include <cstring>
 #include <iostream>
 #include <map>
+#include <string>
+static DWORD sequence=1;static HGLOBAL data{};
+static DWORD WINAPI TestSequence(){return sequence;}
+static BOOL WINAPI TestOpen(HWND){return TRUE;}
+static BOOL WINAPI TestClose(){return TRUE;}
+static BOOL WINAPI TestFormat(UINT format){return format==CF_UNICODETEXT;}
+static HANDLE WINAPI TestData(UINT){return data;}
+#define GetClipboardSequenceNumber TestSequence
+#define OpenClipboard TestOpen
+#define CloseClipboard TestClose
+#define IsClipboardFormatAvailable TestFormat
+#define GetClipboardData TestData
 #include "BihuaMousePanel.h"
+#undef GetClipboardSequenceNumber
+#undef OpenClipboard
+#undef CloseClipboard
+#undef IsClipboardFormatAvailable
+#undef GetClipboardData
 static void pump(){MSG m;while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}}
 int main(){
-  BihuaMousePanel panel;panel.Create();
+  BihuaMousePanel panel;panel.Create();panel.ConfigurePersonal({},{},true,true);
   // Each value of the policy object is one backend process.
   BihuaMouseVisibility visibility;
   weasel::Context context;weasel::UIStyle style;
   const bool enabled=true;
   auto active=[&](bool value){panel.SetProfileActive(value);pump();};
+  // The frontend reports the focused text field of a window in the foreground
+  // and its loss; the backend turns that into the target state of the panel,
+  // which it also clears while this input method is in its English state.
+  auto focus=[&](bool value){panel.SetTargetActive(value);pump();};
   auto visible=[&]{pump();return IsWindowVisible(panel.window)!=0;};
   auto backspace=[&]{RECT r=panel.ButtonRect(17);return !IsRectEmpty(&r);};
+  // The view of the panel: the ordinary one, the entry to a personal stroke
+  // order, or its draft.
+  auto view=[&]{pump();return LOWORD(SendMessageW(panel.window,WM_APP+49,0,0));};
+  auto copy=[&](const wchar_t* value){
+    if(data)GlobalFree(data);data=GlobalAlloc(GMEM_MOVEABLE,(wcslen(value)+1)*sizeof(wchar_t)+64);
+    auto memory=GlobalLock(data);memcpy(memory,value,(wcslen(value)+1)*sizeof(wchar_t));GlobalUnlock(data);
+    ++sequence;SendMessageW(panel.window,WM_CLIPBOARDUPDATE,0,0);pump();};
+  auto click=[&](int id){RECT r=panel.ButtonRect(id);assert(!IsRectEmpty(&r));
+    LPARAM point=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
+    SendMessageW(panel.window,WM_LBUTTONDOWN,MK_LBUTTON,point);SendMessageW(panel.window,WM_LBUTTONUP,0,point);pump();};
+  // The caption of the panel names the draft and the strokes entered so far.
+  auto entered=[&](const wchar_t* code){wchar_t caption[512]{};GetWindowTextW(panel.window,caption,512);
+    return std::wstring(caption).find(code)!=std::wstring::npos;};
 
   // What the backend does with the events of a frontend. A new client
   // registers as active. At logon the system loads this input method into
@@ -31,7 +69,9 @@ int main(){
   auto profile=[&](bool was_active){if(!was_active)visibility.Activated(panel);active(true);};
   // A focused text field, reported by the frontend only from the foreground
   // and while its profile is active.
-  auto focus_in=[&](bool foreground,bool profile_active){if(foreground&&profile_active)visibility.Activated(panel);};
+  auto focus_in=[&](bool foreground,bool profile_active){if(foreground&&profile_active){visibility.Activated(panel);focus(true);}};
+  // The text field lost the focus, or its window is in the background.
+  auto focus_out=[&]{focus(false);};
   // The user switches to this input method in a window with a focused text
   // field, which loads it into that program.
   auto switch_in=[&]{register_client();focus_in(true,true);};
@@ -45,6 +85,8 @@ int main(){
   profile(false);assert(visible());
   active(false);assert(!visible());
   register_client();assert(visible());
+  // A program without a focused text field keeps the bar.
+  focus_out();assert(visible());focus(true);
 
   // The option on: every start of the backend begins with the panel hidden,
   // although the input method is active and strokes arrive from the keyboard.
@@ -55,19 +97,23 @@ int main(){
     assert(!visible()&&backspace());
     visibility.Load(panel,true);assert(!visible());
     active(false);assert(!visible());
-    // Activating this input method reveals the current projection without
-    // another update.
-    visibility.Activated(panel);active(true);
-    assert(visible()&&backspace());
+    // Activating this input method in a window with a focused text field
+    // reveals the current projection without another update.
+    switch_in();assert(visible()&&backspace());
+    // The same window stays in the foreground with this input method active,
+    // but its text field lost the focus to a toolbar, a menu or a dialog of
+    // that program: no bar is kept. The panel is back with the text field.
+    focus_out();assert(!visible());
+    focus_in(true,true);assert(visible()&&backspace());
   }
   // Logon: one client after another registers in the foreground and the user
   // has not used this input method. The panel stays hidden, also when a text
   // field of a program that is not in the foreground has the focus reported.
-  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);focus_out();
   register_client();register_client();focus_in(false,true);
   assert(!visible()&&backspace());
-  // The user switches to this input method in a window that has a focused
-  // text field.
+  // The user switches to this input method in a window that has a focused text
+  // field.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
   register_client();assert(!visible());
   focus_in(true,true);assert(visible()&&backspace());
@@ -75,25 +121,33 @@ int main(){
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
   register_client();register_client();focus_in(true,true);assert(visible());
   // The text field is not in the foreground, or its profile is not active.
-  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);focus_out();
   register_client();focus_in(false,true);focus_in(true,false);assert(!visible());
-  // The user switches back in a program that has this input method loaded.
+  // The user switches away from this input method and back in a window with a
+  // focused text field. Away, the frontend reports the lost text field; back,
+  // it connects again, registers the profile and reports the text field. The
+  // panel waits for that report, as for any window without a focused one.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
-  register_client();active(false);profile(false);assert(visible());
+  switch_in();active(false);focus_out();assert(!visible());
+  profile(false);assert(!visible());
+  focus_in(true,true);assert(visible());
   // A profile that was already active is not activated again.
-  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);focus_out();
   register_client();profile(true);assert(!visible());
   // Revealed once, the panel follows the input method: switching away hides
-  // it, and it comes back with no further event.
+  // it, and it is back with the text field and no further event.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
   switch_in();assert(visible());
-  active(false);assert(!visible());active(true);assert(visible());
+  active(false);assert(!visible());
+  focus_out();profile(false);focus_in(true,true);assert(visible());
 
   // The option is switched while the backend runs. Turning it off shows a
   // panel that started hidden at once, without an activation.
-  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);active(true);assert(!visible());
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);focus(true);active(true);assert(!visible());
   visibility.Load(panel,false);assert(visible());
   active(false);assert(!visible());register_client();assert(visible());
+  // With the option off the bar stays without a focused text field.
+  focus_out();assert(visible());
   // Turning it on keeps the panel after an activation in this backend process,
   // and from then on switching away hides it.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,false);switch_in();assert(visible());
@@ -101,7 +155,7 @@ int main(){
   active(false);assert(!visible());switch_in();assert(visible());
   // Turning it on before this input method was activated in this backend
   // process hides the panel at once; the next activation reveals it.
-  visibility=BihuaMouseVisibility{};visibility.Load(panel,false);
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,false);focus_out();
   register_client();assert(visible());
   visibility.Load(panel,true);assert(!visible());
   register_client();assert(!visible());
@@ -111,7 +165,7 @@ int main(){
   context={};panel.Update(false,false,style,context,2);
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);visibility.Activated(panel);
   active(true);assert(!visible());
-  panel.Update(enabled,true,style,context,3);active(true);assert(visible());
+  panel.Update(enabled,true,style,context,3);focus(true);active(true);assert(visible());
   active(false);assert(!visible());
   // Switching away cancels a press that started on the visible panel.
   auto button=panel.ButtonRect(0);
@@ -123,6 +177,12 @@ int main(){
   active(false);
   SendMessageW(panel.window,WM_LBUTTONUP,0,point);
   assert(!visible()&&clicks==0);
+  // The English state of this input method reaches the panel as a text field
+  // without the focus: the panel is hidden, and is back in Chinese.
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
+  switch_in();assert(visible());
+  focus_out();assert(!visible());
+  focus_in(true,true);assert(visible());
 
   // The foreground rule itself, on the maps of the backend: a document of
   // program 10 has this input method active and its window exists.
@@ -145,16 +205,76 @@ int main(){
   // thread of the same program keeps it.
   assert(session(10,11,true)==7&&session(20,21,true)==0&&session(10,12,true)==7);
 
-  // The same through the real panel, revealed once.
+  // The same through the real panel, revealed once. The desktop: the frontend
+  // reports the lost text field and the backend finds no session. Back in the
+  // window: the session is back at once, the panel when the frontend reports
+  // the text field.
   visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
   switch_in();active(session(10,11,true)==7);assert(visible());
-  active(session(20,21,true)==7);assert(!visible());
-  active(session(10,11,true)==7);assert(visible());
+  focus_out();active(session(20,21,true)==7);assert(!visible());
+  active(session(10,11,true)==7);assert(!visible());
+  focus_in(true,true);assert(visible());
   // The lock screen is no user desktop: nothing is shown there, and coming back
   // is no activation. A panel that was not revealed stays hidden; a revealed
   // one comes back.
-  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);register_client();
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);focus_out();register_client();
   active(false);active(session(10,11,true)==7);assert(!visible());
-  visibility.Activated(panel);active(false);active(session(10,11,true)==7);assert(visible());
-  std::cout<<"{\"result\":\"PASS\",\"option_off_shows_panel_as_before\":true,\"every_backend_start_hidden\":true,\"keyboard_strokes_stay_hidden\":true,\"other_input_method_keeps_hidden\":true,\"logon_registrations_stay_hidden\":true,\"switch_in_with_focused_text_field_reveals\":true,\"remembering_window_with_text_focus_reveals\":true,\"background_or_inactive_focus_does_not_reveal\":true,\"profile_activated_again_reveals\":true,\"already_active_profile_does_not_reveal\":true,\"revealed_panel_follows_input_method\":true,\"option_off_shows_hidden_panel_at_once\":true,\"option_on_keeps_panel_after_activation\":true,\"option_on_without_activation_hides_at_once\":true,\"disabled_panel_stays_hidden\":true,\"switch_away_cancels_press\":true,\"option_off_keeps_last_active_profile\":true,\"foreground_without_this_input_method_hides\":true,\"back_to_the_window_restores\":true,\"other_thread_of_the_program_keeps\":true,\"lock_screen_is_no_activation\":true}";
+  switch_in();active(false);active(session(10,11,true)==7);assert(visible());
+
+  // The entry to a personal stroke order is the one thing the option shows
+  // where the panel is hidden. The desktop: a copied character opens the
+  // entry, its keys work, and leaving it hides the panel again.
+  focus_out();active(session(20,21,true)==7);assert(!visible());
+  copy(L"国");assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  click(56);assert(view()==BihuaPersonalRecorder::Draft);
+  click(0);click(1);click(2);click(3);click(4);assert(entered(L"个人笔顺 国 12345"));
+  click(57);assert(view()==BihuaPersonalRecorder::Normal&&!visible());
+  // A character selected in a text control opens it in the same way.
+  panel.ObserveSelection(0x4e2d);pump();assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  click(57);assert(!visible());
+  // From a start of the backend, before this input method was activated.
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);focus_out();register_client();assert(!visible());
+  copy(L"中");assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  click(57);assert(!visible());
+  // In a program that has this input method, without a focused text field.
+  switch_in();assert(visible());
+  focus_out();assert(!visible());
+  copy(L"鼠");assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  click(56);assert(view()==BihuaPersonalRecorder::Draft);
+  click(3);click(4);assert(entered(L"个人笔顺 鼠 45"));
+  click(57);assert(!visible());
+  // The entry stays open when the user comes back to the text field, and the
+  // panel stays after the entry is left.
+  copy(L"龙");assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  focus_in(true,true);assert(visible()&&view()==BihuaPersonalRecorder::Offer);
+  click(57);assert(view()==BihuaPersonalRecorder::Normal&&visible());
+
+  // Without the option nothing changed: the bar stays in a program without a
+  // focused text field, and the entry opens while the panel is on screen.
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,false);register_client();focus_out();assert(visible());
+  copy(L"国");assert(view()==BihuaPersonalRecorder::Offer&&visible());click(57);assert(visible());
+  // While that panel is off screen, with no profile of this input method
+  // active, a copy is taken only when the panel is shown again.
+  active(false);assert(!visible());
+  copy(L"中");assert(view()==BihuaPersonalRecorder::Normal&&!visible());
+  register_client();assert(visible()&&view()==BihuaPersonalRecorder::Offer);click(57);assert(visible());
+
+  // The resident panel is off: there is the keyboard candidate bar only, and
+  // no entry in any state.
+  panel.Update(false,false,style,context,4);
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
+  copy(L"国");assert(view()==BihuaPersonalRecorder::Normal&&!visible());
+  if(data)GlobalFree(data);
+  std::cout<<"{\"result\":\"PASS\""
+    <<",\"option_off_shows_panel_as_before\":true,\"every_backend_start_hidden\":true,\"keyboard_strokes_stay_hidden\":true"
+    <<",\"other_input_method_keeps_hidden\":true,\"logon_registrations_stay_hidden\":true,\"switch_in_with_focused_text_field_reveals\":true"
+    <<",\"remembering_window_with_text_focus_reveals\":true,\"background_or_inactive_focus_does_not_reveal\":true,\"profile_activated_again_reveals\":true"
+    <<",\"already_active_profile_does_not_reveal\":true,\"revealed_panel_follows_input_method\":true,\"option_off_shows_hidden_panel_at_once\":true"
+    <<",\"option_on_keeps_panel_after_activation\":true,\"option_on_without_activation_hides_at_once\":true,\"disabled_panel_stays_hidden\":true"
+    <<",\"switch_away_cancels_press\":true,\"option_off_keeps_last_active_profile\":true,\"foreground_without_this_input_method_hides\":true"
+    <<",\"back_to_the_window_restores\":true,\"other_thread_of_the_program_keeps\":true,\"lock_screen_is_no_activation\":true"
+    <<",\"focus_lost_inside_the_program_hides\":true,\"focus_back_inside_the_program_shows\":true,\"english_state_hides\":true,\"option_off_keeps_bar_without_focus\":true"
+    <<",\"copy_opens_entry_on_desktop\":true,\"entry_stroke_keys_work\":true,\"entry_left_hides_again\":true,\"selection_opens_entry_where_hidden\":true"
+    <<",\"copy_opens_entry_from_a_start\":true,\"copy_opens_entry_without_focus\":true,\"entry_kept_when_focus_returns\":true"
+    <<",\"option_off_entry_needs_the_panel_on_screen\":true,\"resident_panel_off_has_no_entry\":true}\n";
 }

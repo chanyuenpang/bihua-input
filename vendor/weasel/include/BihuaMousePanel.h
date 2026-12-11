@@ -57,8 +57,13 @@ class BihuaMousePanel {
   void ConfigurePersonal(const std::filesystem::path& user,const std::filesystem::path& app,bool copy=true,bool selected=false){
     std::lock_guard<std::mutex> lock(mutex);recorder.user=std::filesystem::absolute(user);recorder.app=std::filesystem::absolute(app);recorder.clipboard=copy;recorder.selection=selected;
   }
+  // A selected or a copied character opens the entry to its personal stroke
+  // order. With bihua_mouse/auto_hide it opens wherever the panel is hidden,
+  // also on the desktop and from a start of the backend. Without the option
+  // the panel has to be on screen, as it always was.
   void ObserveSelection(uint32_t scalar){
-    {std::lock_guard<std::mutex> lock(mutex);if(!recorder.selection||!enabled||!profileVisible||suppressed||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
+    {std::lock_guard<std::mutex> lock(mutex);if(!recorder.selection||!enabled||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
+      if(!follows_foreground&&(!profileVisible||suppressed))return;
       if(!recorder.Observe(BihuaPersonalRecorder::FromScalar(scalar),0x100000000ull+ ++selection_generation))return;
       ++revision;}
     if(window)PostMessageW(window,WM_APP+42,0,0);
@@ -181,6 +186,20 @@ class BihuaMousePanel {
     }
     if (window) PostMessageW(window, WM_APP + 42, 0, 0);
   }
+  // bihua_mouse/auto_hide: the panel is not resident. It is shown only while a
+  // text field has the focus and while the entry to a personal stroke order is
+  // open. A toolbar, menu or document of the program in the foreground that
+  // has no focused text field hides it, in place of the bar that was kept.
+  void SetFollowsForeground(bool value) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (follows_foreground == value) return;
+      follows_foreground = value;
+      ++revision;
+      pressed = hovered = -1;
+    }
+    if (window) PostMessageW(window, WM_APP + 42, 0, 0);
+  }
   RECT ButtonRect(int id) {
     std::lock_guard<std::mutex> lock(mutex);
     return id >= 0 && id < static_cast<int>(buttons.size()) ? buttons[id] : RECT{};
@@ -233,6 +252,7 @@ class BihuaMousePanel {
   ULONG_PTR graphicsToken = 0;
   bool enabled = false, usable = false, profileVisible = false, targetVisible = false;
   bool suppressed = false;
+  bool follows_foreground = false;
   enum class PointerGesture { Idle, PendingPress, Dragging };
   PointerGesture gesture = PointerGesture::Idle;
   double scale = 1;
@@ -282,6 +302,14 @@ class BihuaMousePanel {
   static int CandidateId(int index) { return index < 9 ? index + 8 : index + 10; }
   static int CandidateIndex(int id) { return id < 17 ? id - 8 : id - 10; }
   int VisibleCount() const { return recorder.view==BihuaPersonalRecorder::Normal?(std::min)(static_cast<int>(candidates.size()), columns * (expanded ? 5 : 1)):0; }
+  // With bihua_mouse/auto_hide the entry to a personal stroke order is shown,
+  // and its keys work, also where the panel is hidden: without a profile of
+  // this input method, without a focused text field, and from a start of the
+  // backend. Without the option the panel has to be on screen, as it always
+  // was. Call with the mutex held.
+  bool EntryShown() const {
+    return follows_foreground && recorder.view != BihuaPersonalRecorder::Normal;
+  }
   int px(int value) const { return static_cast<int>(value * scale + .5); }
   SIZE DragThreshold() const {
     auto metrics = reinterpret_cast<int(WINAPI*)(int,UINT)>(
@@ -450,7 +478,7 @@ class BihuaMousePanel {
     return -1;
   }
   bool Valid(int id) const {
-    if (!enabled || !profileVisible || id < 0) return false;
+    if (!enabled || (!profileVisible && !EntryShown()) || id < 0) return false;
     if (id >= static_cast<int>(buttons.size()) || IsRectEmpty(&buttons[id])) return false;
     if(recorder.view!=BihuaPersonalRecorder::Normal){
       if(recorder.busy)return false;
@@ -495,8 +523,16 @@ class BihuaMousePanel {
         self->Layout();
         // The keyboard candidate bar only appears while typing in this input
         // method, so the automatic hiding applies to the resident panel alone.
-        show = self->enabled && self->profileVisible &&
-            (self->transient?(self->targetVisible&&(!self->ctx.preedit.str.empty()||!self->candidates.empty())):!self->suppressed);
+        // With bihua_mouse/auto_hide the resident panel is shown only while a
+        // text field of the program in the foreground has the focus. The entry
+        // to a personal stroke order, which a copied character opens wherever
+        // the panel is hidden, is its own reason to be shown.
+        const bool entry = self->EntryShown();
+        const bool on_screen =
+            self->profileVisible && (!self->follows_foreground || self->targetVisible);
+        show = self->enabled &&
+            (self->transient?(self->targetVisible&&(!self->ctx.preedit.str.empty()||!self->candidates.empty()))
+                            :entry||(on_screen&&!self->suppressed));
         cancel=!show||(self->gesture!=PointerGesture::Idle&&self->pressed_revision!=self->revision);
         caption += self->ctx.preedit.str + L"\n";
         if(self->recorder.view!=BihuaPersonalRecorder::Normal){
@@ -616,7 +652,7 @@ class BihuaMousePanel {
       RECT r{};if(!GetWindowRect(hwnd,&r))return 0;
       {
         std::lock_guard<std::mutex> lock(self->mutex);
-        if(!self->enabled||!self->profileVisible||!IsWindowVisible(hwnd))return 0;
+        if(!self->enabled||(!self->profileVisible&&!self->EntryShown())||!IsWindowVisible(hwnd))return 0;
         self->pressed = self->Hit(p);
         self->pressed_generation = self->generation;
         self->pressed_revision = self->revision;
@@ -641,7 +677,7 @@ class BihuaMousePanel {
         POINT screen=current;
         bool valid;
         {std::lock_guard<std::mutex> lock(self->mutex);
-          valid=self->enabled&&self->profileVisible&&
+          valid=self->enabled&&(self->profileVisible||self->EntryShown())&&
                 self->pressed_revision==self->revision&&self->pressed_view==self->view_revision;}
         if(!valid||GetCapture()!=hwnd||!ClientToScreen(hwnd,&screen)){self->CancelGesture();return 0;}
         if(self->gesture==PointerGesture::PendingPress&&
@@ -696,7 +732,7 @@ class BihuaMousePanel {
       uint64_t click_view = 0;
       {
         std::lock_guard<std::mutex> lock(self->mutex);
-        moving=moving&&self->enabled&&self->profileVisible&&
+        moving=moving&&self->enabled&&(self->profileVisible||self->EntryShown())&&
                self->pressed_generation==self->generation&&self->pressed_revision==self->revision&&
                self->pressed_view==self->view_revision&&GetCapture()==hwnd;
         ok = phase==PointerGesture::PendingPress&&!self->hold_consumed&&id == pressed && self->Valid(id) &&
@@ -771,7 +807,8 @@ class BihuaMousePanel {
     auto sequence=GetClipboardSequenceNumber();
     if(!sequence||sequence==clipboard_sequence)return;
     {std::lock_guard<std::mutex> lock(mutex);
-      if(transient||!enabled||!profileVisible||suppressed||!recorder.clipboard||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
+      if(transient||!enabled||!recorder.clipboard||!ctx.preedit.str.empty()||(targetVisible&&!usable))return;
+      if(!follows_foreground&&(!profileVisible||suppressed))return;
       if(recorder.view==BihuaPersonalRecorder::Draft){clipboard_sequence=sequence;return;}}
     if(!OpenClipboard(window)){
       if(clipboard_retry<3){const UINT waits[]={50,100,200};SetTimer(window,3,waits[clipboard_retry++],nullptr);}return;
@@ -1169,15 +1206,18 @@ class BihuaMousePanel {
 // screen while this input method is out of use: from every start of the
 // backend until it is activated in the foreground, that is until the user
 // switches to it or a window that remembers it gets a focused text field. From
-// then on the panel follows the input method and is shown only while the
-// program in the foreground has this input method. Without the option the
-// panel is shown as it always was. The owner serializes all calls.
+// then on the panel is shown only while a text field of the program in the
+// foreground has the focus. The entry to a personal stroke order is the one
+// exception: a copied character opens it wherever the panel is, and it hides
+// again when the entry is left. Without the option the panel is resident and is
+// shown as it always was. The owner serializes all calls.
 class BihuaMouseVisibility {
  public:
   // Applies the option each time it is read. The backend starts with the
   // input method not yet activated, so the option hides the panel there.
   void Load(BihuaMousePanel& panel, bool auto_hide) {
     auto_hide_ = auto_hide;
+    panel.SetFollowsForeground(auto_hide_);
     panel.SetSuppressed(auto_hide_ && !activated_);
   }
   // This input method is activated in the foreground: a loaded profile is
@@ -1190,6 +1230,7 @@ class BihuaMouseVisibility {
   }
   // The option is on: a program in the foreground that has not this input
   // method hides the panel, in place of the bar that was kept for the last one.
+  // The panel itself keeps it hidden while no text field has the focus.
   bool FollowsForeground() const { return auto_hide_; }
 
  private:
