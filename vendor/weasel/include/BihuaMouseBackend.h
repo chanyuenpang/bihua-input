@@ -23,18 +23,11 @@ static DWORD BihuaInputThread(DWORD* process) {
 DWORD RimeWithWeaselHandler::_MouseProfileSession() {
   if(!BihuaUserDesktop())return 0;
   DWORD pid=0;DWORD thread=BihuaInputThread(&pid);
-  for(auto it=m_mouse_profiles.rbegin();it!=m_mouse_profiles.rend();++it)
-    if(it->second.pid==pid&&it->second.thread==thread){
-      if(!it->second.active)return 0;
-      m_mouse_mode_session=it->first;return it->first;
-    }
-  for(auto it=m_mouse_profiles.rbegin();it!=m_mouse_profiles.rend();++it)
-    if(it->second.pid==pid&&it->second.active){m_mouse_mode_session=it->first;return it->first;}
-  // A toolbar, read-only document or desktop has no writable context. Keep
-  // the last live active profile, rather than confusing absence with deactivation.
-  auto last=m_mouse_profiles.find(m_mouse_mode_session);
-  auto window=m_mouse_targets.find(m_mouse_mode_session);
-  return last!=m_mouse_profiles.end()&&last->second.active&&window!=m_mouse_targets.end()&&IsWindow(window->second)?m_mouse_mode_session:0;
+  // The option that hides the panel while this input method is out of use shows
+  // it only while the program in the foreground has this input method. Without
+  // the option the bar of the last live active profile is kept, as it always was.
+  return BihuaMouseForegroundSession(m_mouse_profiles,m_mouse_targets,m_mouse_mode_session,pid,thread,
+                                     !m_mouse_visibility.FollowsForeground());
 }
 bool RimeWithWeaselHandler::_MouseProfileVisible(){return _MouseProfileSession()!=0;}
 bool RimeWithWeaselHandler::_KeyboardTargetValid() {

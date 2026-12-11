@@ -1,13 +1,15 @@
 // Verifies the visibility of the real panel window with the option that hides
 // the mouse panel while this input method is out of use: the option off, the
 // option on from a start of the backend together with the frontend events that
-// reveal the panel, and the option switched while the backend runs. Shows
-// panel windows, so it belongs on a desktop of its own.
+// reveal the panel, the option switched while the backend runs, and the rule
+// that keeps the panel only while the program in the foreground has this input
+// method. Shows panel windows, so it belongs on a desktop of its own.
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
 #include <cassert>
 #include <iostream>
+#include <map>
 #include "BihuaMousePanel.h"
 static void pump(){MSG m;while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}}
 int main(){
@@ -121,5 +123,38 @@ int main(){
   active(false);
   SendMessageW(panel.window,WM_LBUTTONUP,0,point);
   assert(!visible()&&clicks==0);
-  std::cout<<"{\"result\":\"PASS\",\"option_off_shows_panel_as_before\":true,\"every_backend_start_hidden\":true,\"keyboard_strokes_stay_hidden\":true,\"other_input_method_keeps_hidden\":true,\"logon_registrations_stay_hidden\":true,\"switch_in_with_focused_text_field_reveals\":true,\"remembering_window_with_text_focus_reveals\":true,\"background_or_inactive_focus_does_not_reveal\":true,\"profile_activated_again_reveals\":true,\"already_active_profile_does_not_reveal\":true,\"revealed_panel_follows_input_method\":true,\"option_off_shows_hidden_panel_at_once\":true,\"option_on_keeps_panel_after_activation\":true,\"option_on_without_activation_hides_at_once\":true,\"disabled_panel_stays_hidden\":true,\"switch_away_cancels_press\":true}";
+
+  // The foreground rule itself, on the maps of the backend: a document of
+  // program 10 has this input method active and its window exists.
+  struct Profile{DWORD pid,thread;bool active;int mode;};
+  std::map<DWORD,Profile> profiles;std::map<DWORD,HWND> targets;DWORD last=0;
+  profiles[7]={10,11,true,-1};targets[7]=panel.window;
+  auto session=[&](DWORD pid,DWORD thread,bool option_on){
+    return BihuaMouseForegroundSession(profiles,targets,last,pid,thread,!option_on);
+  };
+  // The option off: the bar of the document stays while the desktop or a
+  // program without this input method is in the foreground, as it always was,
+  // but not once the document's input method is off or its window is gone.
+  assert(session(10,11,false)==7&&session(20,21,false)==7);
+  profiles[7].active=false;assert(session(10,11,true)==0&&session(20,21,false)==0);
+  profiles[7].active=true;targets.erase(7);assert(session(20,21,false)==0);
+  targets[7]=panel.window;
+  // The option on: the panel stands only while the program in the foreground
+  // has this input method. Leaving for another program or the desktop gives no
+  // session, coming back gives it again with no further event, and another
+  // thread of the same program keeps it.
+  assert(session(10,11,true)==7&&session(20,21,true)==0&&session(10,12,true)==7);
+
+  // The same through the real panel, revealed once.
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);
+  switch_in();active(session(10,11,true)==7);assert(visible());
+  active(session(20,21,true)==7);assert(!visible());
+  active(session(10,11,true)==7);assert(visible());
+  // The lock screen is no user desktop: nothing is shown there, and coming back
+  // is no activation. A panel that was not revealed stays hidden; a revealed
+  // one comes back.
+  visibility=BihuaMouseVisibility{};visibility.Load(panel,true);register_client();
+  active(false);active(session(10,11,true)==7);assert(!visible());
+  visibility.Activated(panel);active(false);active(session(10,11,true)==7);assert(visible());
+  std::cout<<"{\"result\":\"PASS\",\"option_off_shows_panel_as_before\":true,\"every_backend_start_hidden\":true,\"keyboard_strokes_stay_hidden\":true,\"other_input_method_keeps_hidden\":true,\"logon_registrations_stay_hidden\":true,\"switch_in_with_focused_text_field_reveals\":true,\"remembering_window_with_text_focus_reveals\":true,\"background_or_inactive_focus_does_not_reveal\":true,\"profile_activated_again_reveals\":true,\"already_active_profile_does_not_reveal\":true,\"revealed_panel_follows_input_method\":true,\"option_off_shows_hidden_panel_at_once\":true,\"option_on_keeps_panel_after_activation\":true,\"option_on_without_activation_hides_at_once\":true,\"disabled_panel_stays_hidden\":true,\"switch_away_cancels_press\":true,\"option_off_keeps_last_active_profile\":true,\"foreground_without_this_input_method_hides\":true,\"back_to_the_window_restores\":true,\"other_thread_of_the_program_keeps\":true,\"lock_screen_is_no_activation\":true}";
 }

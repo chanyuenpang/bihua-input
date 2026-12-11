@@ -357,8 +357,8 @@ class Window:
         self.checkbox('selection_stroke','选中单字时显示入口（支持 TSF 的文本控件）',300,'mouse',246,650)
         self.label('Shift 切换中英文；英文状态下 Caps Lock 切换 a / A。',246,372,650,page='mouse')
         # Shown only together with the hiding option, see panel_options.
-        self.auto_hide_hint=self.label('自动隐藏时，切到本输入法或点进可输入的位置，面板出现。',246,456,650,page='mouse')
-        self.label('Enter 使用软件原有功能；失去输入焦点时保留极简栏。',246,414,650,page='mouse')
+        self.auto_hide_hint=self.label('自动隐藏时，切到本输入法或点进可输入的位置，面板出现；切到别的程序或桌面时隐藏。',246,456,650,page='mouse')
+        self.label('Enter 使用软件原有功能；程序内失去输入焦点时保留极简栏。',246,414,650,page='mouse')
         self.label('更新输入法后，已打开的软件需重新打开后生效。',246,498,650,page='mouse')
         self.label('点击键帽修改按键',635,78,280,page='keys')
         self.label('笔画 / 功能',238,124,140,page='keys')

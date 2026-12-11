@@ -1169,7 +1169,8 @@ class BihuaMousePanel {
 // screen while this input method is out of use: from every start of the
 // backend until it is activated in the foreground, that is until the user
 // switches to it or a window that remembers it gets a focused text field. From
-// then on the panel follows the input method as before. Without the option the
+// then on the panel follows the input method and is shown only while the
+// program in the foreground has this input method. Without the option the
 // panel is shown as it always was. The owner serializes all calls.
 class BihuaMouseVisibility {
  public:
@@ -1187,8 +1188,34 @@ class BihuaMouseVisibility {
     activated_ = true;
     if (auto_hide_) panel.SetSuppressed(false);
   }
+  // The option is on: a program in the foreground that has not this input
+  // method hides the panel, in place of the bar that was kept for the last one.
+  bool FollowsForeground() const { return auto_hide_; }
 
  private:
   bool auto_hide_ = false;
   bool activated_ = false;
 };
+
+// The session of the resident mouse panel for the program in the foreground:
+// the profile of the thread that takes the keyboard, else an active profile of
+// that program. A toolbar, read-only document or desktop of another program has
+// none. keep_last then keeps the last live active profile, rather than
+// confusing absence with deactivation; without it such a foreground hides the
+// panel, which is shown only while the foreground program has this input
+// method. last is the session that stood for the foreground before.
+template <class Profiles, class Targets>
+DWORD BihuaMouseForegroundSession(Profiles& profiles, Targets& targets, DWORD& last, DWORD pid, DWORD thread,
+                                  bool keep_last) {
+  for(auto it=profiles.rbegin();it!=profiles.rend();++it)
+    if(it->second.pid==pid&&it->second.thread==thread){
+      if(!it->second.active)return 0;
+      last=it->first;return it->first;
+    }
+  for(auto it=profiles.rbegin();it!=profiles.rend();++it)
+    if(it->second.pid==pid&&it->second.active){last=it->first;return it->first;}
+  if(!keep_last)return 0;
+  auto previous=profiles.find(last);
+  auto window=targets.find(last);
+  return previous!=profiles.end()&&previous->second.active&&window!=targets.end()&&IsWindow(window->second)?last:0;
+}
