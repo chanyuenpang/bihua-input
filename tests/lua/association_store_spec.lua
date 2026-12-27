@@ -109,7 +109,66 @@ function M.run(directory)
   io.open=original_open
   assert(denied.read_only and denied.status:find("migration_failed",1,true))
   assert(read_bytes(failed_path)==legacy_bytes)
-  completed[directory]="PASS: snapshot/checksum, native lock, previous recovery, failure rollback, atomic multi-edge feedback, v1 migration transaction/failure, no restart/time refresh"
+  -- The async staging path must project exactly the fields the native writer
+  -- applies, and its cached window encodings must decode equal to the events.
+  local Delta = require("bihua_association_delta")
+  local async_owner = Store.open(directory .. "/async-fixture.jsonl")
+  local context = {properties = {}}
+  context.get_property = function(self, name) return self.properties[name] or "" end
+  context.set_property = function(self, name, value) self.properties[name] = value end
+  context.properties["bihua_store_async"] = "1"
+  local drains = {}
+  for _, text in ipairs({"甲", "乙", "丙"}) do
+    async_owner.state:observe(text, "manual_stroke_char")
+    assert(Store.save(async_owner, context))
+    local staged = context.properties["bihua_store_delta"]
+    assert(staged and staged ~= "", "Async save did not stage a delta")
+    local delta = Json.decode(staged)
+    local window = async_owner.state:snapshot().window
+    assert(delta.format == 1 and delta.version == 2 and delta.policy == "shown_choice_v1")
+    assert(delta.base_revision == delta.revision - 1 and #delta.window == #window)
+    for index = 1, #window do
+      assert(delta.window[index].text == window[index].text and
+             delta.window[index].segment == window[index].segment and
+             delta.window[index].sequence == window[index].sequence and
+             delta.window[index].observed_at == window[index].observed_at, index)
+    end
+    drains[#drains + 1] = delta
+    context.properties["bihua_store_delta"] = "" -- emulate the native drain
+  end
+  assert(#async_owner.state.window == 3 and #drains[3].window == 3 and
+         drains[2].window[1].sequence == drains[1].window[1].sequence and
+         drains[3].window[3].text == "丙" and drains[3].window[2].text == "乙",
+         "The staged window projection drifted from the observation history")
+  -- Delta.encode's assembled projection must decode back to the exact table
+  -- Delta.between produced; the native writer depends on those same fields.
+  local previous = async_owner.last_snapshot
+  local current = async_owner.state:snapshot()
+  local projection = Delta.between(previous, current, async_owner.pending_revision)
+  local encoded = Json.decode(Delta.encode(projection, Json.encode(projection.window)))
+  assert(encoded.format == projection.format and encoded.base_revision == projection.base_revision
+    and encoded.revision == projection.revision and encoded.version == projection.version
+    and encoded.policy == projection.policy and encoded.capacity == projection.capacity
+    and encoded.sequence == projection.sequence and encoded.segment == projection.segment
+    and #encoded.window == #projection.window and #encoded.removed == #projection.removed)
+  for index = 1, #projection.window do
+    for _, key in ipairs({"text", "segment", "sequence", "observed_at"}) do
+      assert(encoded.window[index][key] == projection.window[index][key], key)
+    end
+  end
+  local upserted = 0
+  for phrase, record in pairs(encoded.upsert) do
+    for _, key in ipairs({"score", "positive_count", "negative_count", "recent",
+                          "last_feedback_at", "hidden_sequence", "origin"}) do
+      assert(record[key] == projection.upsert[phrase][key], key)
+    end
+    upserted = upserted + 1
+  end
+  local expected_upsert = 0
+  for _ in pairs(projection.upsert) do expected_upsert = expected_upsert + 1 end
+  assert(upserted == expected_upsert)
+
+  completed[directory]="PASS: snapshot/checksum, native lock, previous recovery, failure rollback, atomic multi-edge feedback, v1 migration transaction/failure, no restart/time refresh, async delta staging/projection equality"
   return completed[directory]
 end
 return M

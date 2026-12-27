@@ -9,15 +9,17 @@ function M.run()
     local runtime=require('bihua_personal_stroke_runtime')
     local env={data=data,personal_runtime={refresh=function() return alias end,weight=runtime.weight},
       personal_strokes=alias,phrase_alias_revision=1,format_preedit=function(s) return s end,
-      engine={context={set_property=function() end}}}
+      engine={context={set_property=function() end,get_property=function() return '' end}}}
     local output={};yield=function(candidate) output[#output+1]=candidate end
-    require('bihua_matcher').func('h',{start=0,_end=1},env)
+    local segment={start=0,_end=1,has_tag=function() return false end}
+    require('bihua_matcher').func('h',segment,env)
     assert(#output==3 and output[1].text=='一' and output[2].text=='中' and output[3].text=='龘',
            'personal spellings must merge by original weights, never be pinned')
     alias.prefixes.h={'一','中','龘'} -- A redundant alias cannot move a normal candidate.
-    output={};require('bihua_matcher').func('h',{start=0,_end=1},env)
+    output={};local segment={start=0,_end=1,has_tag=function() return false end}
+    require('bihua_matcher').func('h',segment,env)
     assert(#output==3 and output[1].text=='一' and output[2].text=='中' and output[3].text=='龘')
-    output={};require('bihua_phrase_runtime').translate('h?',{start=0,_end=2},env)
+    output={};require('bihua_phrase_runtime').translate('h?',{start=0,_end=2,has_tag=function() return false end},env)
     assert(#output==3 and output[1].text=='一' and output[2].text=='中' and output[3].text=='龘',
            'wildcards must not give aliases an artificial score')
     assert(runtime.weight(data,'中',1)==50 and runtime.weight(data,'龘',1)==10)
