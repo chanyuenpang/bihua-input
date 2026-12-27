@@ -271,7 +271,7 @@ def install():
     if previous_global.is_file():
         previous = json.loads(previous_global.read_text(encoding='utf-8-sig')).get('version', '')
         # Leave a newer installation alone; older ones are replaced.
-        if previous.startswith('0.6.') and previous[4:].isdecimal() and 52 < int(previous[4:]):
+        if previous.startswith('0.6.') and previous[4:].isdecimal() and 53 < int(previous[4:]):
             raise RuntimeError('当前安装使用更新的本地开发组件，请保留现有版本。')
     machine_profile()
     if RECEIPT.exists():
