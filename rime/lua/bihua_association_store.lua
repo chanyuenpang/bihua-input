@@ -101,6 +101,27 @@ local function fail(owner, reason)
   return false, reason
 end
 
+-- Window events are immutable once appended, so their encoded form is cached
+-- by its unique sequence. Staging then concatenates the cached fragments
+-- instead of re-encoding up to capacity event tables on every keystroke.
+-- The cache stays per-owner: sequence numbers never repeat inside one
+-- state instance, and a failed save restores the same validated snapshot.
+local function window_json(owner, events)
+  local cache = owner.window_cache
+  if not cache then cache = {} owner.window_cache = cache end
+  local parts = {}
+  for index = 1, #events do
+    local event = events[index]
+    local encoded = cache[event.sequence]
+    if not encoded then
+      encoded = Json.encode(event)
+      cache[event.sequence] = encoded
+    end
+    parts[index] = encoded
+  end
+  return "[" .. table.concat(parts, ",") .. "]"
+end
+
 function M.attach(owner, context)
   context:set_property("bihua_store_lock", owner.lock and not owner.read_only and "1" or "0")
   context:set_property("bihua_store_revision", tostring(owner.revision))
@@ -125,7 +146,8 @@ function M.save(owner, context)
       return false, owner.status
     end
     local snapshot = owner.state:snapshot()
-    local bytes = Json.encode(Delta.between(owner.pending_snapshot, snapshot, owner.pending_revision))
+    local delta = Delta.between(owner.pending_snapshot, snapshot, owner.pending_revision)
+    local bytes = Delta.encode(delta, window_json(owner, delta.window))
     if #bytes > 256 * 1024 then
       owner.read_only, owner.status = true, "learning_projection_too_large"
       return false, owner.status
