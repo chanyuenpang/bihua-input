@@ -15,8 +15,8 @@ sys.path.insert(0,str(ROOT/'scripts'))
 spec=importlib.util.spec_from_file_location('installer',ROOT/'packaging/Install-Release.py')
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
-def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_shortcut=False,legacy_role='local_research',old_option=None):
-    home=base/'local/BihuaWeasel';app=home/'0.6.53';user=base/'roaming/Rime'
+def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_shortcut=False,legacy_role='local_research',old_option=None,remaining_old=False):
+    home=base/'local/BihuaWeasel';app=home/'0.6.54';user=base/'roaming/Rime'
     app.mkdir(parents=True);user.mkdir(parents=True)
     (app/'scripts').mkdir()
     for name in ['Settings-Panel.py','Manage-Personal.py','personal_data.py','personal_strokes.py','key_bindings.py','appearance.py']:
@@ -43,6 +43,12 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
         (user/name).parent.mkdir(parents=True,exist_ok=True);(user/name).write_bytes(data)
     global_file=home/'installation.json';global_file.write_text('{"directory":"previous"}')
     previous_server=home/'0.5.2/WeaselServer.exe';previous_server.parent.mkdir();previous_server.write_text('old backend')
+    if remaining_old:
+        # A public 0.6.44 overlay upgrade leaves its version directory with its
+        # own receipt in place; removing the newer version must let the guard
+        # file describe that remaining installation again.
+        old_app=home/'0.6.44';old_app.mkdir()
+        (old_app/'user-install.json').write_text(json.dumps({'status':'installed','version':'0.6.44'}),encoding='utf-8')
     old_task='<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec><Command>'+str(previous_server)+'</Command></Exec></Actions></Task>'
     if no_task:old_task=''
     before=global_file.read_bytes();registry={};task=[old_task];calls=[];commands=[]
@@ -117,7 +123,20 @@ def scenario(base,preserve=False,fail=False,empty=False,no_task=False,fail_short
             (user/'lua/bihua_matcher.lua').write_text('user changed runtime')
             assert m.uninstall()['result']=='PASS'
             assert (user/'lua/bihua_matcher.lua').read_text()=='user changed runtime'
-            assert json.loads(global_file.read_text())['status']=='uninstalled' and task[0]=='' and not registry
+            # The downgrade guard of an older installer reads this file without
+            # looking at its status, so a residue would block reinstalling an
+            # older public release after removal. With no other installed
+            # version left, the file is gone; with one left, it describes that
+            # version again, and the 0.6.44 guard accepts its own version.
+            if remaining_old:
+                guard=json.loads(global_file.read_text(encoding='utf-8-sig'))
+                assert guard['version']=='0.6.44',guard
+                previous=guard.get('version','')
+                blocked=previous.startswith('0.6.') and previous[4:].isdecimal() and 31 < int(previous[4:]) != 44
+                assert not blocked
+            else:
+                assert not global_file.exists(),global_file.read_text() if global_file.exists() else ''
+            assert task[0]=='' and not registry
             for name in ['bihua_personal_phrases.tsv','bihua_personal_strokes.tsv','bihua_personal_association_v1.jsonl','personal.json','custom.yaml']:
                 assert (user/name).read_bytes()==original[name],name
             assert '--disable-owned' in calls
@@ -135,6 +154,7 @@ with tempfile.TemporaryDirectory(prefix='bihua-installer-test-',dir=ROOT/'.verif
     scenario(Path(tmp)/'earlier-option-on',old_option=True)
     scenario(Path(tmp)/'earlier-option-off',old_option=False)
     scenario(Path(tmp)/'earlier-option-rollback',old_option=True,fail=True)
+    scenario(Path(tmp)/'remaining-old-release',preserve=True,remaining_old=True)
     # A real Windows mapping reproduces EINVAL during an in-place shortcut
     # update. Retiring the old name must preserve that reader and install new.
     import ctypes as c

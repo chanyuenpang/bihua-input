@@ -123,7 +123,7 @@ def powershell(script):
     return result.stdout.decode('utf-8-sig',errors='replace').strip()
 def verify():
     manifest=json.loads((APP/'release-manifest.json').read_text(encoding='utf-8-sig'))
-    assert manifest['product']=='BihuaInput' and manifest['version']=='0.6.53'
+    assert manifest['product']=='BihuaInput' and manifest['version']=='0.6.54'
     for name,expected in manifest['files'].items():
         target=(APP/name).resolve();assert target.is_relative_to(APP)
         if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=expected:raise ValueError('安装文件损坏：'+name)
@@ -164,7 +164,7 @@ def restore_task(xml,backup):
     elif current:run(['schtasks.exe','/Delete','/TN','BihuaInputMethod','/F'],capture_output=True)
 def helper(mode,*args):
     output=APP/('profile-'+uuid.uuid4().hex+'.json')
-    run([APP/'BihuaProfileSetup.exe',mode,Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.16',output,*args])
+    run([APP/'BihuaProfileSetup.exe',mode,Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.17',output,*args])
     return json.loads(output.read_text(encoding='utf-8-sig'))
 
 def language_list():
@@ -193,7 +193,7 @@ def observe_handover():
             time.sleep(.05)
         for process,path in hosts:
             item=json.loads(path.read_text(encoding='utf-8-sig'));proof.append(item)
-            expected=Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.16'/('bihua'+str(item['bits'])+'.dll')
+            expected=Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.17'/('bihua'+str(item['bits'])+'.dll')
             if item.get('result')!='PASS' or Path(item.get('module',''))!=expected:raise RuntimeError('输入法前端注册路径与已安装版本不一致：'+str(item))
             item['sha256']=hashlib.sha256(expected.read_bytes()).hexdigest()
             if item['sha256']!=hashlib.sha256((APP/expected.name).read_bytes()).hexdigest():raise RuntimeError('输入法前端模块校验失败')
@@ -201,7 +201,7 @@ def observe_handover():
         while time.monotonic()<deadline:
             code,reply=transact(QUERY)
             status=json.loads(reply) if code else {}
-            modern={client.get('app') for client in status.get('clients',[]) if client.get('generation')=='0.5.16' and all(client.get(k) for k in ['server_candidate_ui','bounded_ipc','tray_only_mode'])}
+            modern={client.get('app') for client in status.get('clients',[]) if client.get('generation')=='0.5.17' and all(client.get(k) for k in ['server_candidate_ui','bounded_ipc','tray_only_mode'])}
             valid=bool({'bihuafrontendprobe32.exe','bihuafrontendprobe64.exe'}<=modern and status.get('legacy_sessions')==0 and not status.get('maintenance'))
             observations.append(valid);stable=stable+1 if valid else 0
             if stable>=3:break
@@ -214,8 +214,8 @@ def observe_handover():
             try:process.wait(timeout=10)
             except subprocess.TimeoutExpired:process.terminate();process.wait(timeout=3)
 def machine_profile():
-    dest=Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.16'
-    key=r'Software\Classes\CLSID\{E7917D61-9CF4-5902-B472-CC3A5CCC784D}\InprocServer32'
+    dest=Path(os.environ['ProgramFiles'])/'BihuaInputMethod/0.5.17'
+    key=r'Software\Classes\CLSID\{2F2765AD-E1D8-4E3F-9407-C6A3C0C929D2}\InprocServer32'
     good=True
     for view,name in [(winreg.KEY_WOW64_64KEY,'bihua64.dll'),(winreg.KEY_WOW64_32KEY,'bihua32.dll')]:
         try:
@@ -266,12 +266,12 @@ def write_installed_file(target,contents):
 def install():
     verify()
     physical_install_directory()
-    if APP.resolve()!= (HOME/'0.6.53').resolve():raise ValueError('安装目录不是本机用户目录，请双击安装程序')
+    if APP.resolve()!= (HOME/'0.6.54').resolve():raise ValueError('安装目录不是本机用户目录，请双击安装程序')
     previous_global = HOME / 'installation.json'
     if previous_global.is_file():
         previous = json.loads(previous_global.read_text(encoding='utf-8-sig')).get('version', '')
         # Leave a newer installation alone; older ones are replaced.
-        if previous.startswith('0.6.') and previous[4:].isdecimal() and 53 < int(previous[4:]):
+        if previous.startswith('0.6.') and previous[4:].isdecimal() and 54 < int(previous[4:]):
             raise RuntimeError('当前安装使用更新的本地开发组件，请保留现有版本。')
     machine_profile()
     if RECEIPT.exists():
@@ -350,7 +350,7 @@ def install():
         panel.atomic_write(current.with_suffix('.sha256'),hashlib.sha256(contents.encode('utf-8')).hexdigest())
         setreg(r'Software\Rime\Weasel','RimeUserDir',str(user))
         setreg(r'Software\Microsoft\Windows\CurrentVersion\Run','BihuaWeasel','schtasks.exe /Run /TN "BihuaInputMethod"')
-        previous_global.write_text(json.dumps({'status':'installed','version':'0.6.53','directory':str(APP)},indent=2),encoding='utf-8')
+        previous_global.write_text(json.dumps({'status':'installed','version':'0.6.54','directory':str(APP)},indent=2),encoding='utf-8')
         create_task()
         run([APP/'WeaselDeployer.exe','/deploy'])
         assert (user/'build/bihua_mvp.schema.yaml').exists(),'输入方案编译失败'
@@ -361,7 +361,7 @@ def install():
         wait_for_server()
         handover=observe_handover()
         path=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\BihuaInput'
-        for name,value in {'DisplayName':'笔画输入法','DisplayVersion':'0.6.53','Publisher':'笔画输入法项目','InstallLocation':str(APP),'UninstallString':'"'+str(APP/'Uninstall.exe')+'"'}.items():setreg(path,name,value)
+        for name,value in {'DisplayName':'笔画输入法','DisplayVersion':'0.6.54','Publisher':'笔画输入法项目','InstallLocation':str(APP),'UninstallString':'"'+str(APP/'Uninstall.exe')+'"'}.items():setreg(path,name,value)
         for name in ['NoModify','NoRepair']:setreg(path,name,1,winreg.REG_DWORD)
         start=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/笔画输入法';start.mkdir(parents=True,exist_ok=True)
         for name,target in [('笔画设置',APP/'BihuaSettingsLauncher.exe'),('卸载笔画输入法',APP/'Uninstall.exe')]:
@@ -373,7 +373,7 @@ def install():
                 powershell('$s=(New-Object -ComObject WScript.Shell).CreateShortcut('+psquote(temporary)+');$s.TargetPath='+psquote(target)+';$s.Save()')
                 put(start/(name+'.lnk'),temporary.read_bytes())
             finally:temporary.unlink(missing_ok=True)
-        record.update(status='installed',version='0.6.53',frontend_version='0.5.16',physical_event_protocol=1,shortcuts=str(start),handover=handover);RECEIPT.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
+        record.update(status='installed',version='0.6.54',frontend_version='0.5.17',physical_event_protocol=1,shortcuts=str(start),handover=handover);RECEIPT.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
         return {'result':'PASS','directory':str(APP),'user_data_preserved':True,'frontend_reload_policy':'activate_new_generation_for_session'}
     except BaseException:
         rollback(record)
@@ -415,7 +415,26 @@ def uninstall():
     restore_task('',Path(record['backup']))
     for item in record['registry']:
         if reg_read(item['path'],item['name'])==item['installed']:reg_write(item['path'],item['name'],None)
-    (HOME/'installation.json').write_text(json.dumps({'status':'uninstalled','version':'0.6.53','directory':str(APP)}),encoding='utf-8')
+    # The downgrade guard of every installer reads this file, regardless of its
+    # status. Leaving our version behind after removal blocks reinstalling an
+    # older public release until the whole home directory is deleted by hand.
+    # With this version gone, the file must again describe only what remains:
+    # the newest other version directory that still holds its own receipt, or
+    # nothing at all.
+    remaining=[]
+    for directory in HOME.glob('0.6.*'):
+        receipt=directory/'user-install.json'
+        if not receipt.is_file():continue
+        try:state=json.loads(receipt.read_text(encoding='utf-8-sig'))
+        except (OSError,ValueError):continue
+        version=state.get('version') or directory.name
+        if state.get('status')=='installed' and version!='0.6.54':remaining.append((version,directory))
+    if remaining:
+        version,directory=max(remaining,key=lambda item:item[0])
+        (HOME/'installation.json').write_text(json.dumps({'status':'installed','version':version,'directory':str(directory)},indent=2),encoding='utf-8')
+    else:
+        try:(HOME/'installation.json').unlink()
+        except FileNotFoundError:pass
     start=Path(record.get('shortcuts',''))
     if start.is_dir():
         for name in ['笔画设置.lnk','卸载笔画输入法.lnk']:

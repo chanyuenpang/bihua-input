@@ -10,7 +10,7 @@ from key_bindings import LETTER, KEYPAD
 import release_profile
 
 ROOT=Path(__file__).resolve().parent.parent
-VERSION='0.6.53'
+VERSION='0.6.54'
 OUT=ROOT/'.verification/release'/VERSION
 APP=OUT/'payload'
 DIST=ROOT/'dist'
@@ -69,7 +69,7 @@ def build():
     (profile/'bihua_mvp.schema.yaml').write_text(yaml.safe_dump(schema,allow_unicode=True,sort_keys=False),encoding='utf-8')
     (profile/'default.custom.yaml').write_text('patch:\n  schema_list:\n    - schema: bihua_mvp\n',encoding='utf-8')
     (profile/'weasel.custom.yaml').write_text('patch:\n  style/font_point: 18\n  style/horizontal: true\n',encoding='utf-8')
-    notice='''笔画输入法 0.6.53 测试版
+    notice='''笔画输入法 0.6.54 测试版
 
 Windows 前端基于 Weasel 0.17.4，GNU GPL v3。修改后前端与后台源代码随安装包提供。
 Rime 1.13.1: BSD-3-Clause, https://github.com/rime/librime
@@ -139,7 +139,7 @@ def dependency_source(z,native):
         z.write(archive,'dependencies/boost_1_84_0.7z',compress_type=zipfile.ZIP_STORED)
         z.write(boost/'LICENSE_1_0.txt','boost-1.84.0/LICENSE_1_0.txt')
 def finalize():
-    manifest={'version':VERSION,'product':'BihuaInput','profile':json.loads(release_profile.LOCK_PATH.read_text(encoding='utf-8'))['profile_id'],'frontend_version':'0.5.16','physical_event_protocol':1,'files':{}}
+    manifest={'version':VERSION,'product':'BihuaInput','profile':json.loads(release_profile.LOCK_PATH.read_text(encoding='utf-8'))['profile_id'],'frontend_version':'0.5.17','physical_event_protocol':1,'files':{}}
     for path in sorted(APP.rglob('*')):
         if path.is_file() and path.name!='release-manifest.json':
             rel=path.relative_to(APP).as_posix()
