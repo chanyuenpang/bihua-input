@@ -483,8 +483,18 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
       DWORD pid=0,front=0;GetWindowThreadProcessId(target->second,&pid);GetWindowThreadProcessId(GetForegroundWindow(),&front);
       if(pid&&pid==front&&m_mouse_state.session!=ipc_id)m_mouse_state.Focus(ipc_id);
       // The frontend reports a focused text field only from the foreground and while its profile is active: a window that remembers this input method is in use, which reveals a hidden panel.
+      // A profile activation that reached the frontend can have been lost on
+      // the way here: the client drops one-shot messages while it waits to
+      // retry a failed connection, and a mouse-only user sends no key event
+      // that would carry it again. The focused text field in the foreground
+      // window is that activation seen from the other end, so it also marks
+      // the profile active; without it a registered profile that never heard
+      // back keeps the panel hidden for good.
       auto profile=m_mouse_profiles.find(ipc_id);
-      if(pid&&pid==front&&m_mouse_panel&&profile!=m_mouse_profiles.end()&&profile->second.active)m_mouse_visibility.Activated(*m_mouse_panel);
+      if(pid&&pid==front&&m_mouse_panel&&profile!=m_mouse_profiles.end()){
+        if(!profile->second.active)profile->second.active=true;
+        m_mouse_visibility.Activated(*m_mouse_panel);
+      }
     }
   }
   _UpdateUI(ipc_id);

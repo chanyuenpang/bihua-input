@@ -7,7 +7,7 @@
 
 namespace {
 std::string SettingsBytes(const std::filesystem::path& path){
-  if(GetFileAttributesW(path.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)throw std::runtime_error("configuration file cannot be a link");
+  if([](const std::wstring& file){auto attributes=GetFileAttributesW(file.c_str());return attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_REPARSE_POINT);}(path.wstring()))throw std::runtime_error("configuration file cannot be a link");
   auto length=std::filesystem::file_size(path);
   if(length>2*1024*1024)throw std::runtime_error("configuration exceeds size limit");
   std::ifstream stream(path,std::ios::binary);
@@ -122,7 +122,7 @@ bool RimeWithWeaselHandler::_RecoverSettingsFiles(){
       throw std::runtime_error("invalid recovery backup directory");
     const auto backup=root/L"bihua-settings-backups"/backup_name;
     for(auto path=backup;path!=root&&!path.empty();path=path.parent_path())
-      if(GetFileAttributesW(path.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)throw std::runtime_error("recovery backup cannot be a link");
+      if([](const std::wstring& file){auto attributes=GetFileAttributesW(file.c_str());return attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_REPARSE_POINT);}(path.wstring()))throw std::runtime_error("recovery backup cannot be a link");
     const wchar_t* names[]={L"bihua_mvp.custom.yaml",L"weasel.custom.yaml",L"build/bihua_mvp.schema.yaml",L"build/weasel.yaml",L".bihua-settings.json"};
     std::string old_hash[5],new_hash[5],current[5];bool all_new=true;
     for(int i=0;i<5;++i){
@@ -195,7 +195,7 @@ DWORD RimeWithWeaselHandler::SettingsCommand(WEASEL_IPC_COMMAND command,DWORD to
       if(pair.second.settings_revision==m_settings_revision)++received;
       char revision[64]{};rime_api->get_property(pair.second.session_id,"bihua_runtime_applied",revision,sizeof(revision));
       if(revision==std::to_string(m_settings_revision))++applied;
-      if(std::string(build)!="0.5.16")++legacy;
+      if(std::string(build)!="0.5.17")++legacy;
     }
     clients<<']';
     const auto learning=m_association_writer.Inspect();
@@ -220,7 +220,7 @@ DWORD RimeWithWeaselHandler::SettingsCommand(WEASEL_IPC_COMMAND command,DWORD to
       auto stage=std::filesystem::weakly_canonical(request->stage);
       if(stage.parent_path()!=root||stage.filename().wstring().size()!=32)throw std::runtime_error("settings stage is outside user scope");
       for(auto path=stage;!path.empty()&&path!=root.parent_path();path=path.parent_path())
-        if(GetFileAttributesW(path.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)throw std::runtime_error("settings stage cannot be a link");
+        if([](const std::wstring& file){auto attributes=GetFileAttributesW(file.c_str());return attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_REPARSE_POINT);}(path.wstring()))throw std::runtime_error("settings stage cannot be a link");
       auto candidate=ReadSettingsCandidate(stage,request->revision,request->source_hash,request->compiled_hash,m_base_style);
       if(candidate.revision<=m_settings_revision)throw std::runtime_error("stale settings revision");
       for(auto it=m_settings_pending.begin();it!=m_settings_pending.end();)if(GetTickCount64()-it->second.prepared_at>60000)it=m_settings_pending.erase(it);else++it;
