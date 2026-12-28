@@ -6,7 +6,7 @@ int RimeWithWeaselHandler::VerifyAssociationRuntime(const std::filesystem::path&
     weasel::UI ui;RimeWithWeaselHandler handler(&ui,user,shared);handler.Initialize();
     std::wstring response;
     auto eat=[&](std::wstring& line){response+=line;return true;};
-    wchar_t client[]=L"action=session\nsession.client_app=bihua-association-probe\nsession.client_type=tsf\nsession.frontend_build=0.5.16\nsession.server_candidate_ui=1\nsession.bounded_ipc=1\nsession.tray_only_mode=1\n.\n";
+    wchar_t client[]=L"action=session\nsession.client_app=bihua-association-probe\nsession.client_type=tsf\nsession.frontend_build=0.5.17\nsession.server_candidate_ui=1\nsession.bounded_ipc=1\nsession.tray_only_mode=1\n.\n";
     auto session=handler.AddSession(client,eat);
     if(!session)throw std::runtime_error("private session creation failed");
     auto rime=handler.to_session_id(session);

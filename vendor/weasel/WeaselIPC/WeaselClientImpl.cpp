@@ -210,7 +210,7 @@ bool ClientImpl::_WriteClientInfo() {
   channel << L"action=session\n";
   channel << L"session.client_app=" << app_name.c_str() << L"\n";
   channel << L"session.client_type=" << (is_ime ? L"ime" : L"tsf") << L"\n";
-  if(!is_ime)channel << L"session.server_candidate_ui=1\nsession.frontend_build=0.5.16\nsession.bounded_ipc=1\nsession.tray_only_mode=1\n";
+  if(!is_ime)channel << L"session.server_candidate_ui=1\nsession.frontend_build=0.5.17\nsession.bounded_ipc=1\nsession.tray_only_mode=1\n";
   channel << L".\n";
   return true;
 }
@@ -222,8 +222,16 @@ LRESULT ClientImpl::_SendMessage(WEASEL_IPC_COMMAND Msg,
   if(GetTickCount64()<retry_after){channel.ClearBufferStream();return 0;}
   try {
     PipeMessage req{Msg, wParam, lParam};
+    // A mouse stroke is a round trip through the engine and the learned store
+    // before the reply; on a slow machine the first strokes after a start of
+    // the backend exceed the plain command budget, which dropped the action,
+    // discarded the session and left the panel to close by itself. Mouse
+    // commands may wait for that work without losing responsiveness elsewhere.
     DWORD budget=Msg==WEASEL_IPC_START_SESSION?250:
-        Msg==WEASEL_IPC_TRAY_COMMAND?1500:100;
+        Msg==WEASEL_IPC_TRAY_COMMAND?1500:
+        Msg==WEASEL_IPC_MOUSE_EXECUTE?1000:
+        Msg==WEASEL_IPC_MOUSE_TAKE||Msg==WEASEL_IPC_MOUSE_FINISH||
+        Msg==WEASEL_IPC_MOUSE_VIEW||Msg==WEASEL_IPC_MOUSE_SELECTION?400:100;
     auto result=channel.Transact(req,budget);
     response_ready=channel.ReceivedBodyBytes()!=0;
     return result;

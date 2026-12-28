@@ -36,7 +36,7 @@ static std::string json_escape(const char* text){
   }
   return result;
 }
-static const CLSID service={0xe7917d61,0x9cf4,0x5902,{0xb4,0x72,0xcc,0x3a,0x5c,0xcc,0x78,0x4d}};
+static const CLSID service={0x2f2765ad,0xe1d8,0x4e3f,{0x94,0x07,0xc6,0xa3,0xc0,0xc9,0x29,0xd2}};
 static const GUID profile={0xe1358019,0xe9eb,0x5647,{0xb6,0x39,0x13,0x75,0x24,0x7a,0xe4,0x2a}};
 static HRESULT activate(){ComPtr<ITfInputProcessorProfileMgr> profiles;auto hr=CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles));if(FAILED(hr))return hr;return profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,0x0804,service,profile,nullptr,TF_IPPMF_FORPROCESS|TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);}
 static void snapshot(){

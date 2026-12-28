@@ -35,7 +35,7 @@ int wmain(int argc,wchar_t** argv){
       DWORD pid=0;auto thread=GetWindowThreadProcessId(window,&pid);
       if(pid!=GetCurrentProcessId()||thread!=GetCurrentThreadId())continue;
       wchar_t path[32768]{};GetModuleFileNameW(reinterpret_cast<HMODULE>(GetClassLongPtrW(window,GCLP_HMODULE)),path,32768);
-      if(std::wstring(path).find(L"0.5.16")!=std::wstring::npos)return window;
+      if(std::wstring(path).find(L"0.5.17")!=std::wstring::npos)return window;
     }
     return nullptr;
   };
@@ -68,7 +68,7 @@ int wmain(int argc,wchar_t** argv){
   if(library)GetModuleFileNameW(library,module,32768);
   char utf8[131072]{};WideCharToMultiByte(CP_UTF8,0,module,-1,utf8,sizeof(utf8),nullptr,nullptr);
   std::string escaped;for(char c:std::string(utf8)){if(c=='\\'||c=='"')escaped+='\\';escaped+=c;}
-  bool pass=hr==S_OK&&library&&std::wstring(module).find(L"0.5.16")!=std::wstring::npos;
+  bool pass=hr==S_OK&&library&&std::wstring(module).find(L"0.5.17")!=std::wstring::npos;
   {std::ofstream output{std::filesystem::path(argv[1])};output<<"{\"result\":\""<<(pass?"PASS":"FAIL")<<"\",\"bits\":"<<sizeof(void*)*8<<",\"context_ready\":"<<(contextReady?"true":"false")<<",\"key_hresult\":"<<keyHr<<",\"first_activation_hresult\":"<<firstActivationHr<<",\"activation_attempts\":"<<activationAttempts<<",\"hresult\":"<<hr<<",\"module\":\""<<escaped<<"\"}";}
   // Keep this real TSF session alive for the installer's bounded QUERY audit.
   until=GetTickCount64()+8000;
